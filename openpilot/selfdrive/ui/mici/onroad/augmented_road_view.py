@@ -12,6 +12,7 @@ from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer
+from openpilot.selfdrive.ui.mici.onroad.mote_indicator import MoteIndicator  # StarPinguPilot
 from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel, PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
@@ -252,6 +253,7 @@ class AugmentedRoadView(CameraView):
 
     self._fade_texture = gui_app.texture("icons_mici/onroad/onroad_fade.png")
     self._tamagotchi: TamagotchiWidget | None = None  # StarPinguPilot, loaded on first use
+    self._mote_indicator = MoteIndicator()  # StarPinguPilot
 
   def render_camera_model_layer(self, rect: rl.Rectangle, *, camera_view: int = CAMERA_VIEW_AUTO,
                                 reverse_driver: bool = False, lead_indicator: bool = False,
@@ -385,6 +387,7 @@ class AugmentedRoadView(CameraView):
                                                alert_to_render.visual_alert == car.CarControl.HUDControl.VisualAlert.steerRequired)
     if ui_state.show_tamagotchi:  # StarPinguPilot
       self.render_tamagotchi_layer(self._content_rect)
+    self._mote_indicator.render(self._content_rect)  # StarPinguPilot
     self._alert_renderer.render(self._content_rect)
     self._hud_renderer.render(self._content_rect)
 

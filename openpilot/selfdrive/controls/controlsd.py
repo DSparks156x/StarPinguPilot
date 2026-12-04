@@ -83,8 +83,12 @@ class Controls:
                  'extrinsicsCalibration', 'deviceMotion', 'longitudinalPlan', 'lateralManeuverPlan', 'carState', 'carOutput',
                  'driverMonitoringState', 'onroadEvents', 'driverAssistance'] +
                 (['aolAxisState', 'aolSafetyWire'] if self.aol_replay or self.ordinary_axis_ack_required else []))
+    # StarPinguPilot: remote (Wii Remote) steering, starpilot/mote. moted publishes testJoystick.
+    from openpilot.starpilot.mote.steering import RemoteSteering, remote_steering_enabled
+    self.remote_steering = RemoteSteering() if remote_steering_enabled(self.params) else None
     optional = list(dict.fromkeys(
-      self.longitudinal_inputs.optional_services + ['starpilotCarState', 'deviceState', 'autoSteeringLearning', 'starpilotSteeringTracking', 'pandaStates']
+      self.longitudinal_inputs.optional_services + ['starpilotCarState', 'deviceState', 'autoSteeringLearning', 'starpilotSteeringTracking', 'pandaStates'] +
+      (['testJoystick'] if self.remote_steering is not None else [])
     ))
     if optional:
       ignore = set(optional)
@@ -339,6 +343,16 @@ class Controls:
       if not CC.latActive:
         self.LaC.pid.reset()
 
+    # StarPinguPilot: an armed, fresh remote takes lateral wherever openpilot's own gate allows it (also at standstill
+    # on cars that steer there); the model's controller rests and picks up from the measured curvature on handback.
+    remote_owns = False
+    remote_steering = getattr(self, 'remote_steering', None)
+    if remote_steering is not None:
+      remote_now_ns = int(self.sm.logMonoTime['carState']) if os.getenv('REPLAY') == '1' else time.monotonic_ns()
+      remote_laf = float(getattr(getattr(self.LaC, 'torque_params', None), 'latAccelFactor', 1.0) or 1.0)
+      remote_owns = remote_steering.update(self.sm, CS, self.VM, lp, bool(CC.latActive), remote_laf, remote_now_ns)
+    model_lat_active = bool(CC.latActive and not remote_owns)
+
     if cycle_timing is not None:
       cycle_timing.mark()
     actuators = CC.actuators
@@ -349,7 +363,7 @@ class Controls:
       CC.leftBlinker = model_v2.meta.laneChangeDirection == LaneChangeDirection.left
       CC.rightBlinker = model_v2.meta.laneChangeDirection == LaneChangeDirection.right
 
-    if not CC.latActive:
+    if not model_lat_active:
       self.LaC.reset()
     if not CC.longActive:
       self.LoC.reset()
@@ -437,6 +451,8 @@ class Controls:
         self.desired_curvature = guarded
         curvature_limited = True
       self.lane_centering_applied = self.desired_curvature - baseline_curvature
+    if remote_owns:
+      self.desired_curvature, curvature_limited = self.curvature, False
     from openpilot.starpilot.car.subaru.smoothing import seconds as subaru_smooth_seconds, control_maximum
     lat_delay = self.sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS + subaru_smooth_seconds(CS.vEgo, control_maximum(self))
 
@@ -446,8 +462,8 @@ class Controls:
     automatic = getattr(self, 'global_learning', None)
     if automatic is not None:
       try:
-        automatic.prepare(self.sm, now_ns=time.monotonic_ns(), active=bool(CC.latActive),
-          healthy=bool(CS.canValid and not CS.canTimeout and not CS.steerFaultTemporary and
+        automatic.prepare(self.sm, now_ns=time.monotonic_ns(), active=model_lat_active,
+          healthy=bool(not remote_owns and CS.canValid and not CS.canTimeout and not CS.steerFaultTemporary and
                        not CS.steerFaultPermanent and not CS.accFaulted and not CS.steeringPressed and
                        not CS.brakePressed and not CS.regenBraking and
                        not any(str(button.type) == 'cancel' for button in CS.buttonEvents) and
@@ -455,7 +471,7 @@ class Controls:
                        not self.sm['driverMonitoringState'].noResponseForceDecel), controller=self.LaC,
           native_required=bool(self.aol_replay or getattr(self, 'ordinary_axis_ack_required', False)),
           native_witness=getattr(self, 'flm_native_witness', None))
-        automatic.begin_frame(CS, self.VM, lp, active=bool(CC.latActive),
+        automatic.begin_frame(CS, self.VM, lp, active=model_lat_active,
           safety_limited=self.steer_limited_by_safety, desired_curvature=self.desired_curvature,
           curvature_limited=curvature_limited, lat_delay=lat_delay,
           raw_model_curvature=model_v2.action.desiredCurvature, model_source_ns=int(self.sm.logMonoTime['modelV2']))
@@ -466,10 +482,12 @@ class Controls:
         automatic = None
     if cycle_timing is not None:
       cycle_timing.mark()
-    steer, lateral_output, lac_log = self.LaC.update(CC.latActive, CS, self.VM, lp,
+    steer, lateral_output, lac_log = self.LaC.update(model_lat_active, CS, self.VM, lp,
                                                      self.steer_limited_by_safety, self.desired_curvature,
                                                      curvature_limited, lat_delay)
     actuators.torque = float(steer)
+    if remote_owns:
+      actuators.torque = float(remote_steering.status.torque)
     if self.CP.steerControlType == car.CarParams.SteerControlType.curvature:
       actuators.curvature = float(lateral_output)
     else:
@@ -653,6 +671,11 @@ class Controls:
       self.learning_feedback_prior_publish_ns = 0
     if publish_timing is not None:
       publish_timing.mark()
+    if getattr(self, 'remote_steering', None) is not None:
+      try:
+        self.remote_steering.write(feedback.starpilotLateralState.init('mote'))
+      except Exception:
+        cloudlog.exception('remote steering state not published')
     self.pm.send('starpilotLateralState', feedback)
     diagnostic_observer = getattr(self, 'aol_transition_diagnostic', None)
     if diagnostic_observer is not None:

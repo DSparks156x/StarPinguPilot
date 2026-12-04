@@ -114,6 +114,11 @@ def parked_camera(started: bool, params: Params, CP: car.CarParams) -> bool:
 def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("IsLiveStreaming")
 
+def moted(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # StarPinguPilot: remote steering; never beside joystick mode, which owns testJoystick
+  from openpilot.starpilot.mote.steering import remote_steering_enabled
+  return started and remote_steering_enabled(params) and not params.get_bool("JoystickDebugMode")
+
 # StarPinguPilot: camera auto headlights + HBA for Volkswagen PQ (VolkswagenLightdMode >= 1)
 def lightd(started: bool, params: Params, CP: car.CarParams) -> bool:
   from openpilot.starpilot.car.volkswagen.pq_preferences import lightd_mode, pq
@@ -203,6 +208,7 @@ procs = [
   PythonProcess("uploader", "openpilot.system.loggerd.uploader", always_run),
   PythonProcess("pingulink_uploader", "openpilot.system.pingulink.uploader", pingulink),  # StarPinguPilot
   PythonProcess("lightd", "openpilot.starpilot.system.lightd.lightd", lightd),  # StarPinguPilot
+  PythonProcess("moted", "openpilot.starpilot.mote.moted", and_(moted, iscar)),  # StarPinguPilot
   PythonProcess("wifi_preference", "openpilot.starpilot.system.wifi_preference", only_offroad, enabled=not PC),  # StarPinguPilot
 
   # debug procs

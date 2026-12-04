@@ -909,6 +909,23 @@ struct StarPilotLateralState @0xc2243c65e0340384 {
   learningApplication @10 :LearningApplication;
   feedbackConsumption @11 :FeedbackConsumption;
   trackingApplication @12 :LiveTrackingApplication;
+  mote @13 :Mote;  # StarPinguPilot: remote (Wii Remote) steering, starpilot/mote
+
+  struct Mote {
+    connected @0 :Bool;
+    armed @1 :Bool;  # double-tap stalk Cancel toggles
+    steering @2 :Bool;  # the remote owns lateral this frame
+    fresh @3 :Bool;
+    remoteDeg @4 :Float32;  # remote roll, car-acceleration compensated, left positive
+    targetDeg @5 :Float32;  # wheel angle target
+    torque @6 :Float32;
+    motionPlus @7 :Bool;
+    gyroTrusted @8 :Bool;
+    armCount @9 :UInt32;
+    rakeDeg @10 :Float32;  # steering axis tilt up toward the driver (remote +)
+    rakeDynamic @11 :Bool;  # rake follows the remote face's tilt
+    engaged @12 :Bool;  # armed and lateral engaged since (arming alone waits for a lateral off -> on)
+  }
 
   struct LaneCentering {
     version @0 :UInt16;
