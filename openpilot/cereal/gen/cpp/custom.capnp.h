@@ -257,6 +257,7 @@ enum class Status_f187d96cea4f09df: uint16_t {
 };
 CAPNP_DECLARE_ENUM(Status, f187d96cea4f09df);
 CAPNP_DECLARE_SCHEMA(c2243c65e0340384);
+CAPNP_DECLARE_SCHEMA(fc9ed2e6466f5598);
 CAPNP_DECLARE_SCHEMA(88f71f4263677d19);
 CAPNP_DECLARE_SCHEMA(c5693d5da66b60b6);
 CAPNP_DECLARE_SCHEMA(bd443b539493bc68);
@@ -1212,11 +1213,27 @@ struct StarPilotLateralState {
   class Reader;
   class Builder;
   class Pipeline;
+  struct Mote;
   struct LaneCentering;
   struct FeedbackConsumption;
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(c2243c65e0340384, 4, 5)
+    CAPNP_DECLARE_STRUCT_HEADER(c2243c65e0340384, 4, 6)
+    #if !CAPNP_LITE
+    static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
+    #endif  // !CAPNP_LITE
+  };
+};
+
+struct StarPilotLateralState::Mote {
+  Mote() = delete;
+
+  class Reader;
+  class Builder;
+  class Pipeline;
+
+  struct _capnpPrivate {
+    CAPNP_DECLARE_STRUCT_HEADER(fc9ed2e6466f5598, 3, 0)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -8839,6 +8856,9 @@ public:
   inline bool hasTrackingApplication() const;
   inline  ::cereal::LiveTrackingApplication::Reader getTrackingApplication() const;
 
+  inline bool hasMote() const;
+  inline  ::cereal::StarPilotLateralState::Mote::Reader getMote() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -8926,6 +8946,13 @@ public:
   inline void adoptTrackingApplication(::capnp::Orphan< ::cereal::LiveTrackingApplication>&& value);
   inline ::capnp::Orphan< ::cereal::LiveTrackingApplication> disownTrackingApplication();
 
+  inline bool hasMote();
+  inline  ::cereal::StarPilotLateralState::Mote::Builder getMote();
+  inline void setMote( ::cereal::StarPilotLateralState::Mote::Reader value);
+  inline  ::cereal::StarPilotLateralState::Mote::Builder initMote();
+  inline void adoptMote(::capnp::Orphan< ::cereal::StarPilotLateralState::Mote>&& value);
+  inline ::capnp::Orphan< ::cereal::StarPilotLateralState::Mote> disownMote();
+
 private:
   ::capnp::_::StructBuilder _builder;
   template <typename, ::capnp::Kind>
@@ -8949,6 +8976,143 @@ public:
   inline  ::cereal::LearningApplication::Pipeline getLearningApplication();
   inline  ::cereal::StarPilotLateralState::FeedbackConsumption::Pipeline getFeedbackConsumption();
   inline  ::cereal::LiveTrackingApplication::Pipeline getTrackingApplication();
+  inline  ::cereal::StarPilotLateralState::Mote::Pipeline getMote();
+private:
+  ::capnp::AnyPointer::Pipeline _typeless;
+  friend class ::capnp::PipelineHook;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+};
+#endif  // !CAPNP_LITE
+
+class StarPilotLateralState::Mote::Reader {
+public:
+  typedef Mote Reads;
+
+  Reader() = default;
+  inline explicit Reader(::capnp::_::StructReader base): _reader(base) {}
+
+  inline ::capnp::MessageSize totalSize() const {
+    return _reader.totalSize().asPublic();
+  }
+
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const {
+    return ::capnp::_::structString(_reader, *_capnpPrivate::brand());
+  }
+#endif  // !CAPNP_LITE
+
+  inline bool getConnected() const;
+
+  inline bool getArmed() const;
+
+  inline bool getSteering() const;
+
+  inline bool getFresh() const;
+
+  inline float getRemoteDeg() const;
+
+  inline float getTargetDeg() const;
+
+  inline float getTorque() const;
+
+  inline bool getMotionPlus() const;
+
+  inline bool getGyroTrusted() const;
+
+  inline  ::uint32_t getArmCount() const;
+
+  inline float getRakeDeg() const;
+
+  inline bool getRakeDynamic() const;
+
+  inline bool getEngaged() const;
+
+private:
+  ::capnp::_::StructReader _reader;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::List;
+  friend class ::capnp::MessageBuilder;
+  friend class ::capnp::Orphanage;
+};
+
+class StarPilotLateralState::Mote::Builder {
+public:
+  typedef Mote Builds;
+
+  Builder() = delete;  // Deleted to discourage incorrect usage.
+                       // You can explicitly initialize to nullptr instead.
+  inline Builder(decltype(nullptr)) {}
+  inline explicit Builder(::capnp::_::StructBuilder base): _builder(base) {}
+  inline operator Reader() const { return Reader(_builder.asReader()); }
+  inline Reader asReader() const { return *this; }
+
+  inline ::capnp::MessageSize totalSize() const { return asReader().totalSize(); }
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const { return asReader().toString(); }
+#endif  // !CAPNP_LITE
+
+  inline bool getConnected();
+  inline void setConnected(bool value);
+
+  inline bool getArmed();
+  inline void setArmed(bool value);
+
+  inline bool getSteering();
+  inline void setSteering(bool value);
+
+  inline bool getFresh();
+  inline void setFresh(bool value);
+
+  inline float getRemoteDeg();
+  inline void setRemoteDeg(float value);
+
+  inline float getTargetDeg();
+  inline void setTargetDeg(float value);
+
+  inline float getTorque();
+  inline void setTorque(float value);
+
+  inline bool getMotionPlus();
+  inline void setMotionPlus(bool value);
+
+  inline bool getGyroTrusted();
+  inline void setGyroTrusted(bool value);
+
+  inline  ::uint32_t getArmCount();
+  inline void setArmCount( ::uint32_t value);
+
+  inline float getRakeDeg();
+  inline void setRakeDeg(float value);
+
+  inline bool getRakeDynamic();
+  inline void setRakeDynamic(bool value);
+
+  inline bool getEngaged();
+  inline void setEngaged(bool value);
+
+private:
+  ::capnp::_::StructBuilder _builder;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  friend class ::capnp::Orphanage;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+};
+
+#if !CAPNP_LITE
+class StarPilotLateralState::Mote::Pipeline {
+public:
+  typedef Mote Pipelines;
+
+  inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
+  inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
+      : _typeless(kj::mv(typeless)) {}
+
 private:
   ::capnp::AnyPointer::Pipeline _typeless;
   friend class ::capnp::PipelineHook;
@@ -26800,6 +26964,227 @@ inline void StarPilotLateralState::Builder::adoptTrackingApplication(
 inline ::capnp::Orphan< ::cereal::LiveTrackingApplication> StarPilotLateralState::Builder::disownTrackingApplication() {
   return ::capnp::_::PointerHelpers< ::cereal::LiveTrackingApplication>::disown(_builder.getPointerField(
       ::capnp::bounded<4>() * ::capnp::POINTERS));
+}
+
+inline bool StarPilotLateralState::Reader::hasMote() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotLateralState::Builder::hasMote() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS).isNull();
+}
+inline  ::cereal::StarPilotLateralState::Mote::Reader StarPilotLateralState::Reader::getMote() const {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::Mote>::get(_reader.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS));
+}
+inline  ::cereal::StarPilotLateralState::Mote::Builder StarPilotLateralState::Builder::getMote() {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::Mote>::get(_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS));
+}
+#if !CAPNP_LITE
+inline  ::cereal::StarPilotLateralState::Mote::Pipeline StarPilotLateralState::Pipeline::getMote() {
+  return  ::cereal::StarPilotLateralState::Mote::Pipeline(_typeless.getPointerField(5));
+}
+#endif  // !CAPNP_LITE
+inline void StarPilotLateralState::Builder::setMote( ::cereal::StarPilotLateralState::Mote::Reader value) {
+  ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::Mote>::set(_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS), value);
+}
+inline  ::cereal::StarPilotLateralState::Mote::Builder StarPilotLateralState::Builder::initMote() {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::Mote>::init(_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS));
+}
+inline void StarPilotLateralState::Builder::adoptMote(
+    ::capnp::Orphan< ::cereal::StarPilotLateralState::Mote>&& value) {
+  ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::Mote>::adopt(_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::cereal::StarPilotLateralState::Mote> StarPilotLateralState::Builder::disownMote() {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::Mote>::disown(_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS));
+}
+
+inline bool StarPilotLateralState::Mote::Reader::getConnected() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::Mote::Builder::getConnected() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setConnected(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::Mote::Reader::getArmed() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::Mote::Builder::getArmed() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setArmed(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::Mote::Reader::getSteering() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::Mote::Builder::getSteering() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setSteering(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::Mote::Reader::getFresh() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::Mote::Builder::getFresh() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setFresh(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::Mote::Reader::getRemoteDeg() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::Mote::Builder::getRemoteDeg() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setRemoteDeg(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::Mote::Reader::getTargetDeg() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::Mote::Builder::getTargetDeg() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setTargetDeg(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::Mote::Reader::getTorque() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::Mote::Builder::getTorque() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setTorque(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::Mote::Reader::getMotionPlus() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::Mote::Builder::getMotionPlus() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setMotionPlus(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::Mote::Reader::getGyroTrusted() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::Mote::Builder::getGyroTrusted() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setGyroTrusted(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint32_t StarPilotLateralState::Mote::Reader::getArmCount() const {
+  return _reader.getDataField< ::uint32_t>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint32_t StarPilotLateralState::Mote::Builder::getArmCount() {
+  return _builder.getDataField< ::uint32_t>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setArmCount( ::uint32_t value) {
+  _builder.setDataField< ::uint32_t>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::Mote::Reader::getRakeDeg() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::Mote::Builder::getRakeDeg() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setRakeDeg(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::Mote::Reader::getRakeDynamic() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::Mote::Builder::getRakeDynamic() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setRakeDynamic(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::Mote::Reader::getEngaged() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::Mote::Builder::getEngaged() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setEngaged(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS, value);
 }
 
 inline  ::uint16_t StarPilotLateralState::LaneCentering::Reader::getVersion() const {
