@@ -76,6 +76,7 @@ enum class Family_b03bf8f7c878937a: uint16_t {
 CAPNP_DECLARE_ENUM(Family, b03bf8f7c878937a);
 CAPNP_DECLARE_SCHEMA(af3712fe799c76ce);
 CAPNP_DECLARE_SCHEMA(f35cc4560bbf6ec2);
+CAPNP_DECLARE_SCHEMA(be96311f76899cf7);
 CAPNP_DECLARE_SCHEMA(911f05bba9c1fc1f);
 CAPNP_DECLARE_SCHEMA(918d19aa5875c92d);
 CAPNP_DECLARE_SCHEMA(de92e382e2400293);
@@ -264,6 +265,7 @@ enum class Status_f187d96cea4f09df: uint16_t {
 CAPNP_DECLARE_ENUM(Status, f187d96cea4f09df);
 CAPNP_DECLARE_SCHEMA(c2243c65e0340384);
 CAPNP_DECLARE_SCHEMA(a92d1325b855c382);
+CAPNP_DECLARE_SCHEMA(fc9ed2e6466f5598);
 CAPNP_DECLARE_SCHEMA(88f71f4263677d19);
 CAPNP_DECLARE_SCHEMA(c5693d5da66b60b6);
 CAPNP_DECLARE_SCHEMA(bd443b539493bc68);
@@ -669,12 +671,28 @@ struct StarPilotCarState {
   class Reader;
   class Builder;
   class Pipeline;
+  struct LightState;
   struct ToyotaCruise;
   struct Gps;
   struct FeedbackPublication;
 
   struct _capnpPrivate {
     CAPNP_DECLARE_STRUCT_HEADER(f35cc4560bbf6ec2, 3, 7)
+    #if !CAPNP_LITE
+    static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
+    #endif  // !CAPNP_LITE
+  };
+};
+
+struct StarPilotCarState::LightState {
+  LightState() = delete;
+
+  class Reader;
+  class Builder;
+  class Pipeline;
+
+  struct _capnpPrivate {
+    CAPNP_DECLARE_STRUCT_HEADER(be96311f76899cf7, 9, 9)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -1268,11 +1286,12 @@ struct StarPilotLateralState {
   class Builder;
   class Pipeline;
   struct TorqueTuning;
+  struct Mote;
   struct LaneCentering;
   struct FeedbackConsumption;
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(c2243c65e0340384, 4, 6)
+    CAPNP_DECLARE_STRUCT_HEADER(c2243c65e0340384, 4, 7)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -1288,6 +1307,21 @@ struct StarPilotLateralState::TorqueTuning {
 
   struct _capnpPrivate {
     CAPNP_DECLARE_STRUCT_HEADER(a92d1325b855c382, 3, 0)
+    #if !CAPNP_LITE
+    static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
+    #endif  // !CAPNP_LITE
+  };
+};
+
+struct StarPilotLateralState::Mote {
+  Mote() = delete;
+
+  class Reader;
+  class Builder;
+  class Pipeline;
+
+  struct _capnpPrivate {
+    CAPNP_DECLARE_STRUCT_HEADER(fc9ed2e6466f5598, 3, 0)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -1560,7 +1594,7 @@ struct LearningControlEvidence {
   struct StageValue;
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(f2447170bb68f358, 14, 21)
+    CAPNP_DECLARE_STRUCT_HEADER(f2447170bb68f358, 14, 22)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -3670,6 +3704,18 @@ public:
 
   inline  ::uint8_t getPreapFollowDial() const;
 
+  inline bool getLowBeamOn() const;
+
+  inline bool getHighBeamOn() const;
+
+  inline bool getHighBeamStalk() const;
+
+  inline bool getFrontWipersOn() const;
+
+  inline  ::uint8_t getLightSensorBucket() const;
+
+  inline bool getLightSensorFault() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -3861,6 +3907,24 @@ public:
   inline  ::uint8_t getPreapFollowDial();
   inline void setPreapFollowDial( ::uint8_t value);
 
+  inline bool getLowBeamOn();
+  inline void setLowBeamOn(bool value);
+
+  inline bool getHighBeamOn();
+  inline void setHighBeamOn(bool value);
+
+  inline bool getHighBeamStalk();
+  inline void setHighBeamStalk(bool value);
+
+  inline bool getFrontWipersOn();
+  inline void setFrontWipersOn(bool value);
+
+  inline  ::uint8_t getLightSensorBucket();
+  inline void setLightSensorBucket( ::uint8_t value);
+
+  inline bool getLightSensorFault();
+  inline void setLightSensorFault(bool value);
+
 private:
   ::capnp::_::StructBuilder _builder;
   template <typename, ::capnp::Kind>
@@ -3886,6 +3950,331 @@ public:
   inline  ::cereal::StarPilotCarState::FeedbackPublication::Pipeline getFeedbackPublication();
   inline  ::cereal::StarPilotCarState::ToyotaCruise::Pipeline getToyotaCruise();
   inline  ::cereal::StarPilotCarControl::SteeringLimitInfo::Pipeline getSteeringLimitInfo();
+private:
+  ::capnp::AnyPointer::Pipeline _typeless;
+  friend class ::capnp::PipelineHook;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+};
+#endif  // !CAPNP_LITE
+
+class StarPilotCarState::LightState::Reader {
+public:
+  typedef LightState Reads;
+
+  Reader() = default;
+  inline explicit Reader(::capnp::_::StructReader base): _reader(base) {}
+
+  inline ::capnp::MessageSize totalSize() const {
+    return _reader.totalSize().asPublic();
+  }
+
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const {
+    return ::capnp::_::structString(_reader, *_capnpPrivate::brand());
+  }
+#endif  // !CAPNP_LITE
+
+  inline  ::uint8_t getMode() const;
+
+  inline bool getLowBeamValid() const;
+
+  inline bool getDarkRequest() const;
+
+  inline  ::uint8_t getBrightnessCode() const;
+
+  inline float getAmbientLog2Lux() const;
+
+  inline float getFastLog2Lux() const;
+
+  inline float getSlowLog2Lux() const;
+
+  inline float getWideLog2Lux() const;
+
+  inline float getNarrowLog2Lux() const;
+
+  inline bool getDarkSlow() const;
+
+  inline bool getDarkTunnel() const;
+
+  inline bool getNightLatch() const;
+
+  inline float getConfidence() const;
+
+  inline  ::uint8_t getRegime() const;
+
+  inline float getSolarElevationDeg() const;
+
+  inline float getSolarAzimuthDeg() const;
+
+  inline bool getSolarValid() const;
+
+  inline float getTunnelCue() const;
+
+  inline bool getHbaValid() const;
+
+  inline bool getHighBeamPermitted() const;
+
+  inline  ::uint8_t getHbaReason() const;
+
+  inline bool getSensorBlocked() const;
+
+  inline  ::uint8_t getOncomingCount() const;
+
+  inline  ::uint8_t getPrecedingCount() const;
+
+  inline  ::uint8_t getCandidateCount() const;
+
+  inline float getHbaClearForS() const;
+
+  inline  ::uint32_t getHbaFrameId() const;
+
+  inline float getWideFrameAgeMs() const;
+
+  inline float getNarrowFrameAgeMs() const;
+
+  inline float getHbaProcessingMs() const;
+
+  inline bool getShortExposureValid() const;
+
+  inline bool hasLightTrackId() const;
+  inline  ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>::Reader getLightTrackId() const;
+
+  inline bool hasLightU() const;
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader getLightU() const;
+
+  inline bool hasLightV() const;
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader getLightV() const;
+
+  inline bool hasLightArea() const;
+  inline  ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>::Reader getLightArea() const;
+
+  inline bool hasLightRed() const;
+  inline  ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>::Reader getLightRed() const;
+
+  inline bool hasLightShortPeak() const;
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader getLightShortPeak() const;
+
+  inline bool hasLightEvidence() const;
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader getLightEvidence() const;
+
+  inline bool hasLightKind() const;
+  inline  ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>::Reader getLightKind() const;
+
+  inline bool hasLightLamp() const;
+  inline  ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>::Reader getLightLamp() const;
+
+private:
+  ::capnp::_::StructReader _reader;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::List;
+  friend class ::capnp::MessageBuilder;
+  friend class ::capnp::Orphanage;
+};
+
+class StarPilotCarState::LightState::Builder {
+public:
+  typedef LightState Builds;
+
+  Builder() = delete;  // Deleted to discourage incorrect usage.
+                       // You can explicitly initialize to nullptr instead.
+  inline Builder(decltype(nullptr)) {}
+  inline explicit Builder(::capnp::_::StructBuilder base): _builder(base) {}
+  inline operator Reader() const { return Reader(_builder.asReader()); }
+  inline Reader asReader() const { return *this; }
+
+  inline ::capnp::MessageSize totalSize() const { return asReader().totalSize(); }
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const { return asReader().toString(); }
+#endif  // !CAPNP_LITE
+
+  inline  ::uint8_t getMode();
+  inline void setMode( ::uint8_t value);
+
+  inline bool getLowBeamValid();
+  inline void setLowBeamValid(bool value);
+
+  inline bool getDarkRequest();
+  inline void setDarkRequest(bool value);
+
+  inline  ::uint8_t getBrightnessCode();
+  inline void setBrightnessCode( ::uint8_t value);
+
+  inline float getAmbientLog2Lux();
+  inline void setAmbientLog2Lux(float value);
+
+  inline float getFastLog2Lux();
+  inline void setFastLog2Lux(float value);
+
+  inline float getSlowLog2Lux();
+  inline void setSlowLog2Lux(float value);
+
+  inline float getWideLog2Lux();
+  inline void setWideLog2Lux(float value);
+
+  inline float getNarrowLog2Lux();
+  inline void setNarrowLog2Lux(float value);
+
+  inline bool getDarkSlow();
+  inline void setDarkSlow(bool value);
+
+  inline bool getDarkTunnel();
+  inline void setDarkTunnel(bool value);
+
+  inline bool getNightLatch();
+  inline void setNightLatch(bool value);
+
+  inline float getConfidence();
+  inline void setConfidence(float value);
+
+  inline  ::uint8_t getRegime();
+  inline void setRegime( ::uint8_t value);
+
+  inline float getSolarElevationDeg();
+  inline void setSolarElevationDeg(float value);
+
+  inline float getSolarAzimuthDeg();
+  inline void setSolarAzimuthDeg(float value);
+
+  inline bool getSolarValid();
+  inline void setSolarValid(bool value);
+
+  inline float getTunnelCue();
+  inline void setTunnelCue(float value);
+
+  inline bool getHbaValid();
+  inline void setHbaValid(bool value);
+
+  inline bool getHighBeamPermitted();
+  inline void setHighBeamPermitted(bool value);
+
+  inline  ::uint8_t getHbaReason();
+  inline void setHbaReason( ::uint8_t value);
+
+  inline bool getSensorBlocked();
+  inline void setSensorBlocked(bool value);
+
+  inline  ::uint8_t getOncomingCount();
+  inline void setOncomingCount( ::uint8_t value);
+
+  inline  ::uint8_t getPrecedingCount();
+  inline void setPrecedingCount( ::uint8_t value);
+
+  inline  ::uint8_t getCandidateCount();
+  inline void setCandidateCount( ::uint8_t value);
+
+  inline float getHbaClearForS();
+  inline void setHbaClearForS(float value);
+
+  inline  ::uint32_t getHbaFrameId();
+  inline void setHbaFrameId( ::uint32_t value);
+
+  inline float getWideFrameAgeMs();
+  inline void setWideFrameAgeMs(float value);
+
+  inline float getNarrowFrameAgeMs();
+  inline void setNarrowFrameAgeMs(float value);
+
+  inline float getHbaProcessingMs();
+  inline void setHbaProcessingMs(float value);
+
+  inline bool getShortExposureValid();
+  inline void setShortExposureValid(bool value);
+
+  inline bool hasLightTrackId();
+  inline  ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>::Builder getLightTrackId();
+  inline void setLightTrackId( ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>::Reader value);
+  inline void setLightTrackId(::kj::ArrayPtr<const  ::uint32_t> value);
+  inline  ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>::Builder initLightTrackId(unsigned int size);
+  inline void adoptLightTrackId(::capnp::Orphan< ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>>&& value);
+  inline ::capnp::Orphan< ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>> disownLightTrackId();
+
+  inline bool hasLightU();
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder getLightU();
+  inline void setLightU( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value);
+  inline void setLightU(::kj::ArrayPtr<const float> value);
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder initLightU(unsigned int size);
+  inline void adoptLightU(::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value);
+  inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> disownLightU();
+
+  inline bool hasLightV();
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder getLightV();
+  inline void setLightV( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value);
+  inline void setLightV(::kj::ArrayPtr<const float> value);
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder initLightV(unsigned int size);
+  inline void adoptLightV(::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value);
+  inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> disownLightV();
+
+  inline bool hasLightArea();
+  inline  ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>::Builder getLightArea();
+  inline void setLightArea( ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>::Reader value);
+  inline void setLightArea(::kj::ArrayPtr<const  ::uint16_t> value);
+  inline  ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>::Builder initLightArea(unsigned int size);
+  inline void adoptLightArea(::capnp::Orphan< ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>>&& value);
+  inline ::capnp::Orphan< ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>> disownLightArea();
+
+  inline bool hasLightRed();
+  inline  ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>::Builder getLightRed();
+  inline void setLightRed( ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>::Reader value);
+  inline void setLightRed(::kj::ArrayPtr<const bool> value);
+  inline  ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>::Builder initLightRed(unsigned int size);
+  inline void adoptLightRed(::capnp::Orphan< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>&& value);
+  inline ::capnp::Orphan< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>> disownLightRed();
+
+  inline bool hasLightShortPeak();
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder getLightShortPeak();
+  inline void setLightShortPeak( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value);
+  inline void setLightShortPeak(::kj::ArrayPtr<const float> value);
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder initLightShortPeak(unsigned int size);
+  inline void adoptLightShortPeak(::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value);
+  inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> disownLightShortPeak();
+
+  inline bool hasLightEvidence();
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder getLightEvidence();
+  inline void setLightEvidence( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value);
+  inline void setLightEvidence(::kj::ArrayPtr<const float> value);
+  inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder initLightEvidence(unsigned int size);
+  inline void adoptLightEvidence(::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value);
+  inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> disownLightEvidence();
+
+  inline bool hasLightKind();
+  inline  ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>::Builder getLightKind();
+  inline void setLightKind( ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>::Reader value);
+  inline void setLightKind(::kj::ArrayPtr<const  ::capnp::Text::Reader> value);
+  inline  ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>::Builder initLightKind(unsigned int size);
+  inline void adoptLightKind(::capnp::Orphan< ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>>&& value);
+  inline ::capnp::Orphan< ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>> disownLightKind();
+
+  inline bool hasLightLamp();
+  inline  ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>::Builder getLightLamp();
+  inline void setLightLamp( ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>::Reader value);
+  inline void setLightLamp(::kj::ArrayPtr<const bool> value);
+  inline  ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>::Builder initLightLamp(unsigned int size);
+  inline void adoptLightLamp(::capnp::Orphan< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>&& value);
+  inline ::capnp::Orphan< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>> disownLightLamp();
+
+private:
+  ::capnp::_::StructBuilder _builder;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  friend class ::capnp::Orphanage;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+};
+
+#if !CAPNP_LITE
+class StarPilotCarState::LightState::Pipeline {
+public:
+  typedef LightState Pipelines;
+
+  inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
+  inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
+      : _typeless(kj::mv(typeless)) {}
+
 private:
   ::capnp::AnyPointer::Pipeline _typeless;
   friend class ::capnp::PipelineHook;
@@ -9145,6 +9534,9 @@ public:
   inline bool hasTorqueTuning() const;
   inline  ::cereal::StarPilotLateralState::TorqueTuning::Reader getTorqueTuning() const;
 
+  inline bool hasMote() const;
+  inline  ::cereal::StarPilotLateralState::Mote::Reader getMote() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -9239,6 +9631,13 @@ public:
   inline void adoptTorqueTuning(::capnp::Orphan< ::cereal::StarPilotLateralState::TorqueTuning>&& value);
   inline ::capnp::Orphan< ::cereal::StarPilotLateralState::TorqueTuning> disownTorqueTuning();
 
+  inline bool hasMote();
+  inline  ::cereal::StarPilotLateralState::Mote::Builder getMote();
+  inline void setMote( ::cereal::StarPilotLateralState::Mote::Reader value);
+  inline  ::cereal::StarPilotLateralState::Mote::Builder initMote();
+  inline void adoptMote(::capnp::Orphan< ::cereal::StarPilotLateralState::Mote>&& value);
+  inline ::capnp::Orphan< ::cereal::StarPilotLateralState::Mote> disownMote();
+
 private:
   ::capnp::_::StructBuilder _builder;
   template <typename, ::capnp::Kind>
@@ -9263,6 +9662,7 @@ public:
   inline  ::cereal::StarPilotLateralState::FeedbackConsumption::Pipeline getFeedbackConsumption();
   inline  ::cereal::LiveTrackingApplication::Pipeline getTrackingApplication();
   inline  ::cereal::StarPilotLateralState::TorqueTuning::Pipeline getTorqueTuning();
+  inline  ::cereal::StarPilotLateralState::Mote::Pipeline getMote();
 private:
   ::capnp::AnyPointer::Pipeline _typeless;
   friend class ::capnp::PipelineHook;
@@ -9359,6 +9759,142 @@ private:
 class StarPilotLateralState::TorqueTuning::Pipeline {
 public:
   typedef TorqueTuning Pipelines;
+
+  inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
+  inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
+      : _typeless(kj::mv(typeless)) {}
+
+private:
+  ::capnp::AnyPointer::Pipeline _typeless;
+  friend class ::capnp::PipelineHook;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+};
+#endif  // !CAPNP_LITE
+
+class StarPilotLateralState::Mote::Reader {
+public:
+  typedef Mote Reads;
+
+  Reader() = default;
+  inline explicit Reader(::capnp::_::StructReader base): _reader(base) {}
+
+  inline ::capnp::MessageSize totalSize() const {
+    return _reader.totalSize().asPublic();
+  }
+
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const {
+    return ::capnp::_::structString(_reader, *_capnpPrivate::brand());
+  }
+#endif  // !CAPNP_LITE
+
+  inline bool getConnected() const;
+
+  inline bool getArmed() const;
+
+  inline bool getSteering() const;
+
+  inline bool getFresh() const;
+
+  inline float getRemoteDeg() const;
+
+  inline float getTargetDeg() const;
+
+  inline float getTorque() const;
+
+  inline bool getMotionPlus() const;
+
+  inline bool getGyroTrusted() const;
+
+  inline  ::uint32_t getArmCount() const;
+
+  inline float getRakeDeg() const;
+
+  inline bool getRakeDynamic() const;
+
+  inline bool getEngaged() const;
+
+private:
+  ::capnp::_::StructReader _reader;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::List;
+  friend class ::capnp::MessageBuilder;
+  friend class ::capnp::Orphanage;
+};
+
+class StarPilotLateralState::Mote::Builder {
+public:
+  typedef Mote Builds;
+
+  Builder() = delete;  // Deleted to discourage incorrect usage.
+                       // You can explicitly initialize to nullptr instead.
+  inline Builder(decltype(nullptr)) {}
+  inline explicit Builder(::capnp::_::StructBuilder base): _builder(base) {}
+  inline operator Reader() const { return Reader(_builder.asReader()); }
+  inline Reader asReader() const { return *this; }
+
+  inline ::capnp::MessageSize totalSize() const { return asReader().totalSize(); }
+#if !CAPNP_LITE
+  inline ::kj::StringTree toString() const { return asReader().toString(); }
+#endif  // !CAPNP_LITE
+
+  inline bool getConnected();
+  inline void setConnected(bool value);
+
+  inline bool getArmed();
+  inline void setArmed(bool value);
+
+  inline bool getSteering();
+  inline void setSteering(bool value);
+
+  inline bool getFresh();
+  inline void setFresh(bool value);
+
+  inline float getRemoteDeg();
+  inline void setRemoteDeg(float value);
+
+  inline float getTargetDeg();
+  inline void setTargetDeg(float value);
+
+  inline float getTorque();
+  inline void setTorque(float value);
+
+  inline bool getMotionPlus();
+  inline void setMotionPlus(bool value);
+
+  inline bool getGyroTrusted();
+  inline void setGyroTrusted(bool value);
+
+  inline  ::uint32_t getArmCount();
+  inline void setArmCount( ::uint32_t value);
+
+  inline float getRakeDeg();
+  inline void setRakeDeg(float value);
+
+  inline bool getRakeDynamic();
+  inline void setRakeDynamic(bool value);
+
+  inline bool getEngaged();
+  inline void setEngaged(bool value);
+
+private:
+  ::capnp::_::StructBuilder _builder;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::ToDynamic_;
+  friend class ::capnp::Orphanage;
+  template <typename, ::capnp::Kind>
+  friend struct ::capnp::_::PointerHelpers;
+};
+
+#if !CAPNP_LITE
+class StarPilotLateralState::Mote::Pipeline {
+public:
+  typedef Mote Pipelines;
 
   inline Pipeline(decltype(nullptr)): _typeless(nullptr) {}
   inline explicit Pipeline(::capnp::AnyPointer::Pipeline&& typeless)
@@ -11594,6 +12130,9 @@ public:
   inline bool hasLiveAppliedCoordinates() const;
   inline  ::capnp::List<double,  ::capnp::Kind::PRIMITIVE>::Reader getLiveAppliedCoordinates() const;
 
+  inline bool hasPackedNamedValues() const;
+  inline  ::capnp::Data::Reader getPackedNamedValues() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -11855,6 +12394,13 @@ public:
   inline  ::capnp::List<double,  ::capnp::Kind::PRIMITIVE>::Builder initLiveAppliedCoordinates(unsigned int size);
   inline void adoptLiveAppliedCoordinates(::capnp::Orphan< ::capnp::List<double,  ::capnp::Kind::PRIMITIVE>>&& value);
   inline ::capnp::Orphan< ::capnp::List<double,  ::capnp::Kind::PRIMITIVE>> disownLiveAppliedCoordinates();
+
+  inline bool hasPackedNamedValues();
+  inline  ::capnp::Data::Builder getPackedNamedValues();
+  inline void setPackedNamedValues( ::capnp::Data::Reader value);
+  inline  ::capnp::Data::Builder initPackedNamedValues(unsigned int size);
+  inline void adoptPackedNamedValues(::capnp::Orphan< ::capnp::Data>&& value);
+  inline ::capnp::Orphan< ::capnp::Data> disownPackedNamedValues();
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -18644,6 +19190,866 @@ inline  ::uint8_t StarPilotCarState::Builder::getPreapFollowDial() {
 inline void StarPilotCarState::Builder::setPreapFollowDial( ::uint8_t value) {
   _builder.setDataField< ::uint8_t>(
       ::capnp::bounded<11>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::Reader::getLowBeamOn() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<96>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::Builder::getLowBeamOn() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<96>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Builder::setLowBeamOn(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<96>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::Reader::getHighBeamOn() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<97>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::Builder::getHighBeamOn() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<97>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Builder::setHighBeamOn(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<97>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::Reader::getHighBeamStalk() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<98>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::Builder::getHighBeamStalk() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<98>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Builder::setHighBeamStalk(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<98>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::Reader::getFrontWipersOn() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<99>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::Builder::getFrontWipersOn() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<99>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Builder::setFrontWipersOn(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<99>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::Reader::getLightSensorBucket() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<13>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::Builder::getLightSensorBucket() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<13>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Builder::setLightSensorBucket( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<13>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::Reader::getLightSensorFault() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<100>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::Builder::getLightSensorFault() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<100>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Builder::setLightSensorFault(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<100>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::LightState::Reader::getMode() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::LightState::Builder::getMode() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setMode( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::LightState::Reader::getLowBeamValid() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<8>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::LightState::Builder::getLowBeamValid() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<8>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setLowBeamValid(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<8>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::LightState::Reader::getDarkRequest() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<9>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::LightState::Builder::getDarkRequest() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<9>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setDarkRequest(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<9>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::LightState::Reader::getBrightnessCode() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::LightState::Builder::getBrightnessCode() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setBrightnessCode( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotCarState::LightState::Reader::getAmbientLog2Lux() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotCarState::LightState::Builder::getAmbientLog2Lux() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setAmbientLog2Lux(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotCarState::LightState::Reader::getFastLog2Lux() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotCarState::LightState::Builder::getFastLog2Lux() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setFastLog2Lux(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotCarState::LightState::Reader::getSlowLog2Lux() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotCarState::LightState::Builder::getSlowLog2Lux() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setSlowLog2Lux(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotCarState::LightState::Reader::getWideLog2Lux() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotCarState::LightState::Builder::getWideLog2Lux() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setWideLog2Lux(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotCarState::LightState::Reader::getNarrowLog2Lux() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotCarState::LightState::Builder::getNarrowLog2Lux() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setNarrowLog2Lux(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::LightState::Reader::getDarkSlow() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<10>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::LightState::Builder::getDarkSlow() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<10>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setDarkSlow(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<10>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::LightState::Reader::getDarkTunnel() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::LightState::Builder::getDarkTunnel() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setDarkTunnel(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<11>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::LightState::Reader::getNightLatch() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<12>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::LightState::Builder::getNightLatch() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<12>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setNightLatch(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<12>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotCarState::LightState::Reader::getConfidence() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotCarState::LightState::Builder::getConfidence() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setConfidence(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::LightState::Reader::getRegime() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::LightState::Builder::getRegime() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setRegime( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotCarState::LightState::Reader::getSolarElevationDeg() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotCarState::LightState::Builder::getSolarElevationDeg() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setSolarElevationDeg(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotCarState::LightState::Reader::getSolarAzimuthDeg() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<8>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotCarState::LightState::Builder::getSolarAzimuthDeg() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<8>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setSolarAzimuthDeg(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<8>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::LightState::Reader::getSolarValid() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<13>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::LightState::Builder::getSolarValid() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<13>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setSolarValid(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<13>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotCarState::LightState::Reader::getTunnelCue() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<9>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotCarState::LightState::Builder::getTunnelCue() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<9>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setTunnelCue(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<9>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::LightState::Reader::getHbaValid() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<14>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::LightState::Builder::getHbaValid() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<14>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setHbaValid(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<14>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::LightState::Reader::getHighBeamPermitted() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<15>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::LightState::Builder::getHighBeamPermitted() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<15>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setHighBeamPermitted(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<15>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::LightState::Reader::getHbaReason() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<40>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::LightState::Builder::getHbaReason() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<40>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setHbaReason( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<40>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::LightState::Reader::getSensorBlocked() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<328>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::LightState::Builder::getSensorBlocked() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<328>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setSensorBlocked(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<328>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::LightState::Reader::getOncomingCount() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<42>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::LightState::Builder::getOncomingCount() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<42>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setOncomingCount( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<42>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::LightState::Reader::getPrecedingCount() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<43>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::LightState::Builder::getPrecedingCount() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<43>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setPrecedingCount( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<43>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::LightState::Reader::getCandidateCount() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<44>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::LightState::Builder::getCandidateCount() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<44>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setCandidateCount( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<44>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotCarState::LightState::Reader::getHbaClearForS() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<12>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotCarState::LightState::Builder::getHbaClearForS() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<12>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setHbaClearForS(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<12>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint32_t StarPilotCarState::LightState::Reader::getHbaFrameId() const {
+  return _reader.getDataField< ::uint32_t>(
+      ::capnp::bounded<13>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint32_t StarPilotCarState::LightState::Builder::getHbaFrameId() {
+  return _builder.getDataField< ::uint32_t>(
+      ::capnp::bounded<13>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setHbaFrameId( ::uint32_t value) {
+  _builder.setDataField< ::uint32_t>(
+      ::capnp::bounded<13>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotCarState::LightState::Reader::getWideFrameAgeMs() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<14>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotCarState::LightState::Builder::getWideFrameAgeMs() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<14>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setWideFrameAgeMs(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<14>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotCarState::LightState::Reader::getNarrowFrameAgeMs() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<15>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotCarState::LightState::Builder::getNarrowFrameAgeMs() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<15>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setNarrowFrameAgeMs(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<15>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotCarState::LightState::Reader::getHbaProcessingMs() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotCarState::LightState::Builder::getHbaProcessingMs() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setHbaProcessingMs(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<16>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::LightState::Reader::getShortExposureValid() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<329>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotCarState::LightState::Builder::getShortExposureValid() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<329>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::LightState::Builder::setShortExposureValid(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<329>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotCarState::LightState::Reader::hasLightTrackId() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotCarState::LightState::Builder::hasLightTrackId() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>::Reader StarPilotCarState::LightState::Reader::getLightTrackId() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>>::get(_reader.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotCarState::LightState::Builder::getLightTrackId() {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>>::get(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+inline void StarPilotCarState::LightState::Builder::setLightTrackId( ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS), value);
+}
+inline void StarPilotCarState::LightState::Builder::setLightTrackId(::kj::ArrayPtr<const  ::uint32_t> value) {
+  ::capnp::_::PointerHelpers< ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotCarState::LightState::Builder::initLightTrackId(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>>::init(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS), size);
+}
+inline void StarPilotCarState::LightState::Builder::adoptLightTrackId(
+    ::capnp::Orphan< ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>> StarPilotCarState::LightState::Builder::disownLightTrackId() {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::uint32_t,  ::capnp::Kind::PRIMITIVE>>::disown(_builder.getPointerField(
+      ::capnp::bounded<0>() * ::capnp::POINTERS));
+}
+
+inline bool StarPilotCarState::LightState::Reader::hasLightU() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotCarState::LightState::Builder::hasLightU() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader StarPilotCarState::LightState::Reader::getLightU() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_reader.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotCarState::LightState::Builder::getLightU() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+inline void StarPilotCarState::LightState::Builder::setLightU( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), value);
+}
+inline void StarPilotCarState::LightState::Builder::setLightU(::kj::ArrayPtr<const float> value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotCarState::LightState::Builder::initLightU(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::init(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), size);
+}
+inline void StarPilotCarState::LightState::Builder::adoptLightU(
+    ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> StarPilotCarState::LightState::Builder::disownLightU() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::disown(_builder.getPointerField(
+      ::capnp::bounded<1>() * ::capnp::POINTERS));
+}
+
+inline bool StarPilotCarState::LightState::Reader::hasLightV() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotCarState::LightState::Builder::hasLightV() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader StarPilotCarState::LightState::Reader::getLightV() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_reader.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotCarState::LightState::Builder::getLightV() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS));
+}
+inline void StarPilotCarState::LightState::Builder::setLightV( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), value);
+}
+inline void StarPilotCarState::LightState::Builder::setLightV(::kj::ArrayPtr<const float> value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotCarState::LightState::Builder::initLightV(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::init(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), size);
+}
+inline void StarPilotCarState::LightState::Builder::adoptLightV(
+    ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> StarPilotCarState::LightState::Builder::disownLightV() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::disown(_builder.getPointerField(
+      ::capnp::bounded<2>() * ::capnp::POINTERS));
+}
+
+inline bool StarPilotCarState::LightState::Reader::hasLightArea() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotCarState::LightState::Builder::hasLightArea() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>::Reader StarPilotCarState::LightState::Reader::getLightArea() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>>::get(_reader.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotCarState::LightState::Builder::getLightArea() {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>>::get(_builder.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS));
+}
+inline void StarPilotCarState::LightState::Builder::setLightArea( ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS), value);
+}
+inline void StarPilotCarState::LightState::Builder::setLightArea(::kj::ArrayPtr<const  ::uint16_t> value) {
+  ::capnp::_::PointerHelpers< ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotCarState::LightState::Builder::initLightArea(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>>::init(_builder.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS), size);
+}
+inline void StarPilotCarState::LightState::Builder::adoptLightArea(
+    ::capnp::Orphan< ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>> StarPilotCarState::LightState::Builder::disownLightArea() {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::uint16_t,  ::capnp::Kind::PRIMITIVE>>::disown(_builder.getPointerField(
+      ::capnp::bounded<3>() * ::capnp::POINTERS));
+}
+
+inline bool StarPilotCarState::LightState::Reader::hasLightRed() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotCarState::LightState::Builder::hasLightRed() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>::Reader StarPilotCarState::LightState::Reader::getLightRed() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>::get(_reader.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotCarState::LightState::Builder::getLightRed() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>::get(_builder.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS));
+}
+inline void StarPilotCarState::LightState::Builder::setLightRed( ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS), value);
+}
+inline void StarPilotCarState::LightState::Builder::setLightRed(::kj::ArrayPtr<const bool> value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotCarState::LightState::Builder::initLightRed(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>::init(_builder.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS), size);
+}
+inline void StarPilotCarState::LightState::Builder::adoptLightRed(
+    ::capnp::Orphan< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>> StarPilotCarState::LightState::Builder::disownLightRed() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>::disown(_builder.getPointerField(
+      ::capnp::bounded<4>() * ::capnp::POINTERS));
+}
+
+inline bool StarPilotCarState::LightState::Reader::hasLightShortPeak() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotCarState::LightState::Builder::hasLightShortPeak() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader StarPilotCarState::LightState::Reader::getLightShortPeak() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_reader.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotCarState::LightState::Builder::getLightShortPeak() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS));
+}
+inline void StarPilotCarState::LightState::Builder::setLightShortPeak( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS), value);
+}
+inline void StarPilotCarState::LightState::Builder::setLightShortPeak(::kj::ArrayPtr<const float> value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotCarState::LightState::Builder::initLightShortPeak(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::init(_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS), size);
+}
+inline void StarPilotCarState::LightState::Builder::adoptLightShortPeak(
+    ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> StarPilotCarState::LightState::Builder::disownLightShortPeak() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::disown(_builder.getPointerField(
+      ::capnp::bounded<5>() * ::capnp::POINTERS));
+}
+
+inline bool StarPilotCarState::LightState::Reader::hasLightEvidence() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotCarState::LightState::Builder::hasLightEvidence() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader StarPilotCarState::LightState::Reader::getLightEvidence() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_reader.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotCarState::LightState::Builder::getLightEvidence() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::get(_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS));
+}
+inline void StarPilotCarState::LightState::Builder::setLightEvidence( ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS), value);
+}
+inline void StarPilotCarState::LightState::Builder::setLightEvidence(::kj::ArrayPtr<const float> value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotCarState::LightState::Builder::initLightEvidence(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::init(_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS), size);
+}
+inline void StarPilotCarState::LightState::Builder::adoptLightEvidence(
+    ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>> StarPilotCarState::LightState::Builder::disownLightEvidence() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<float,  ::capnp::Kind::PRIMITIVE>>::disown(_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS));
+}
+
+inline bool StarPilotCarState::LightState::Reader::hasLightKind() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<7>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotCarState::LightState::Builder::hasLightKind() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<7>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>::Reader StarPilotCarState::LightState::Reader::getLightKind() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>>::get(_reader.getPointerField(
+      ::capnp::bounded<7>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>::Builder StarPilotCarState::LightState::Builder::getLightKind() {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>>::get(_builder.getPointerField(
+      ::capnp::bounded<7>() * ::capnp::POINTERS));
+}
+inline void StarPilotCarState::LightState::Builder::setLightKind( ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>>::set(_builder.getPointerField(
+      ::capnp::bounded<7>() * ::capnp::POINTERS), value);
+}
+inline void StarPilotCarState::LightState::Builder::setLightKind(::kj::ArrayPtr<const  ::capnp::Text::Reader> value) {
+  ::capnp::_::PointerHelpers< ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>>::set(_builder.getPointerField(
+      ::capnp::bounded<7>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>::Builder StarPilotCarState::LightState::Builder::initLightKind(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>>::init(_builder.getPointerField(
+      ::capnp::bounded<7>() * ::capnp::POINTERS), size);
+}
+inline void StarPilotCarState::LightState::Builder::adoptLightKind(
+    ::capnp::Orphan< ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<7>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>> StarPilotCarState::LightState::Builder::disownLightKind() {
+  return ::capnp::_::PointerHelpers< ::capnp::List< ::capnp::Text,  ::capnp::Kind::BLOB>>::disown(_builder.getPointerField(
+      ::capnp::bounded<7>() * ::capnp::POINTERS));
+}
+
+inline bool StarPilotCarState::LightState::Reader::hasLightLamp() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotCarState::LightState::Builder::hasLightLamp() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>::Reader StarPilotCarState::LightState::Reader::getLightLamp() const {
+  return ::capnp::_::PointerHelpers< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>::get(_reader.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS));
+}
+inline  ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotCarState::LightState::Builder::getLightLamp() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>::get(_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS));
+}
+inline void StarPilotCarState::LightState::Builder::setLightLamp( ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS), value);
+}
+inline void StarPilotCarState::LightState::Builder::setLightLamp(::kj::ArrayPtr<const bool> value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>::set(_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>::Builder StarPilotCarState::LightState::Builder::initLightLamp(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>::init(_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS), size);
+}
+inline void StarPilotCarState::LightState::Builder::adoptLightLamp(
+    ::capnp::Orphan< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>::adopt(_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>> StarPilotCarState::LightState::Builder::disownLightLamp() {
+  return ::capnp::_::PointerHelpers< ::capnp::List<bool,  ::capnp::Kind::PRIMITIVE>>::disown(_builder.getPointerField(
+      ::capnp::bounded<8>() * ::capnp::POINTERS));
 }
 
 inline  ::uint16_t StarPilotCarState::ToyotaCruise::Reader::getVersion() const {
@@ -27300,6 +28706,45 @@ inline ::capnp::Orphan< ::cereal::StarPilotLateralState::TorqueTuning> StarPilot
       ::capnp::bounded<5>() * ::capnp::POINTERS));
 }
 
+inline bool StarPilotLateralState::Reader::hasMote() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS).isNull();
+}
+inline bool StarPilotLateralState::Builder::hasMote() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS).isNull();
+}
+inline  ::cereal::StarPilotLateralState::Mote::Reader StarPilotLateralState::Reader::getMote() const {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::Mote>::get(_reader.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS));
+}
+inline  ::cereal::StarPilotLateralState::Mote::Builder StarPilotLateralState::Builder::getMote() {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::Mote>::get(_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS));
+}
+#if !CAPNP_LITE
+inline  ::cereal::StarPilotLateralState::Mote::Pipeline StarPilotLateralState::Pipeline::getMote() {
+  return  ::cereal::StarPilotLateralState::Mote::Pipeline(_typeless.getPointerField(6));
+}
+#endif  // !CAPNP_LITE
+inline void StarPilotLateralState::Builder::setMote( ::cereal::StarPilotLateralState::Mote::Reader value) {
+  ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::Mote>::set(_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS), value);
+}
+inline  ::cereal::StarPilotLateralState::Mote::Builder StarPilotLateralState::Builder::initMote() {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::Mote>::init(_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS));
+}
+inline void StarPilotLateralState::Builder::adoptMote(
+    ::capnp::Orphan< ::cereal::StarPilotLateralState::Mote>&& value) {
+  ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::Mote>::adopt(_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::cereal::StarPilotLateralState::Mote> StarPilotLateralState::Builder::disownMote() {
+  return ::capnp::_::PointerHelpers< ::cereal::StarPilotLateralState::Mote>::disown(_builder.getPointerField(
+      ::capnp::bounded<6>() * ::capnp::POINTERS));
+}
+
 inline  ::uint16_t StarPilotLateralState::TorqueTuning::Reader::getVersion() const {
   return _reader.getDataField< ::uint16_t>(
       ::capnp::bounded<0>() * ::capnp::ELEMENTS);
@@ -27382,6 +28827,188 @@ inline bool StarPilotLateralState::TorqueTuning::Builder::getLearned() {
 inline void StarPilotLateralState::TorqueTuning::Builder::setLearned(bool value) {
   _builder.setDataField<bool>(
       ::capnp::bounded<18>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::Mote::Reader::getConnected() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::Mote::Builder::getConnected() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setConnected(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<0>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::Mote::Reader::getArmed() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::Mote::Builder::getArmed() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setArmed(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::Mote::Reader::getSteering() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::Mote::Builder::getSteering() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setSteering(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::Mote::Reader::getFresh() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::Mote::Builder::getFresh() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setFresh(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::Mote::Reader::getRemoteDeg() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::Mote::Builder::getRemoteDeg() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setRemoteDeg(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<1>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::Mote::Reader::getTargetDeg() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::Mote::Builder::getTargetDeg() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setTargetDeg(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<2>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::Mote::Reader::getTorque() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::Mote::Builder::getTorque() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setTorque(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<3>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::Mote::Reader::getMotionPlus() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::Mote::Builder::getMotionPlus() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setMotionPlus(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::Mote::Reader::getGyroTrusted() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::Mote::Builder::getGyroTrusted() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setGyroTrusted(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint32_t StarPilotLateralState::Mote::Reader::getArmCount() const {
+  return _reader.getDataField< ::uint32_t>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint32_t StarPilotLateralState::Mote::Builder::getArmCount() {
+  return _builder.getDataField< ::uint32_t>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setArmCount( ::uint32_t value) {
+  _builder.setDataField< ::uint32_t>(
+      ::capnp::bounded<4>() * ::capnp::ELEMENTS, value);
+}
+
+inline float StarPilotLateralState::Mote::Reader::getRakeDeg() const {
+  return _reader.getDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+
+inline float StarPilotLateralState::Mote::Builder::getRakeDeg() {
+  return _builder.getDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setRakeDeg(float value) {
+  _builder.setDataField<float>(
+      ::capnp::bounded<5>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::Mote::Reader::getRakeDynamic() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::Mote::Builder::getRakeDynamic() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setRakeDynamic(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<6>() * ::capnp::ELEMENTS, value);
+}
+
+inline bool StarPilotLateralState::Mote::Reader::getEngaged() const {
+  return _reader.getDataField<bool>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS);
+}
+
+inline bool StarPilotLateralState::Mote::Builder::getEngaged() {
+  return _builder.getDataField<bool>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotLateralState::Mote::Builder::setEngaged(bool value) {
+  _builder.setDataField<bool>(
+      ::capnp::bounded<7>() * ::capnp::ELEMENTS, value);
 }
 
 inline  ::uint16_t StarPilotLateralState::LaneCentering::Reader::getVersion() const {
@@ -31571,6 +33198,40 @@ inline void LearningControlEvidence::Builder::adoptLiveAppliedCoordinates(
 inline ::capnp::Orphan< ::capnp::List<double,  ::capnp::Kind::PRIMITIVE>> LearningControlEvidence::Builder::disownLiveAppliedCoordinates() {
   return ::capnp::_::PointerHelpers< ::capnp::List<double,  ::capnp::Kind::PRIMITIVE>>::disown(_builder.getPointerField(
       ::capnp::bounded<20>() * ::capnp::POINTERS));
+}
+
+inline bool LearningControlEvidence::Reader::hasPackedNamedValues() const {
+  return !_reader.getPointerField(
+      ::capnp::bounded<21>() * ::capnp::POINTERS).isNull();
+}
+inline bool LearningControlEvidence::Builder::hasPackedNamedValues() {
+  return !_builder.getPointerField(
+      ::capnp::bounded<21>() * ::capnp::POINTERS).isNull();
+}
+inline  ::capnp::Data::Reader LearningControlEvidence::Reader::getPackedNamedValues() const {
+  return ::capnp::_::PointerHelpers< ::capnp::Data>::get(_reader.getPointerField(
+      ::capnp::bounded<21>() * ::capnp::POINTERS));
+}
+inline  ::capnp::Data::Builder LearningControlEvidence::Builder::getPackedNamedValues() {
+  return ::capnp::_::PointerHelpers< ::capnp::Data>::get(_builder.getPointerField(
+      ::capnp::bounded<21>() * ::capnp::POINTERS));
+}
+inline void LearningControlEvidence::Builder::setPackedNamedValues( ::capnp::Data::Reader value) {
+  ::capnp::_::PointerHelpers< ::capnp::Data>::set(_builder.getPointerField(
+      ::capnp::bounded<21>() * ::capnp::POINTERS), value);
+}
+inline  ::capnp::Data::Builder LearningControlEvidence::Builder::initPackedNamedValues(unsigned int size) {
+  return ::capnp::_::PointerHelpers< ::capnp::Data>::init(_builder.getPointerField(
+      ::capnp::bounded<21>() * ::capnp::POINTERS), size);
+}
+inline void LearningControlEvidence::Builder::adoptPackedNamedValues(
+    ::capnp::Orphan< ::capnp::Data>&& value) {
+  ::capnp::_::PointerHelpers< ::capnp::Data>::adopt(_builder.getPointerField(
+      ::capnp::bounded<21>() * ::capnp::POINTERS), kj::mv(value));
+}
+inline ::capnp::Orphan< ::capnp::Data> LearningControlEvidence::Builder::disownPackedNamedValues() {
+  return ::capnp::_::PointerHelpers< ::capnp::Data>::disown(_builder.getPointerField(
+      ::capnp::bounded<21>() * ::capnp::POINTERS));
 }
 
 inline  ::uint16_t LearningControlEvidence::FullEffectTrace::Reader::getVersion() const {
