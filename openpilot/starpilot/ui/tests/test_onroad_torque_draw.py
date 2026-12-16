@@ -1,6 +1,9 @@
+import math
+
 import numpy as np
 from contextlib import contextmanager
 from types import SimpleNamespace as NS
+from dataclasses import replace
 from unittest.mock import patch
 
 from openpilot.starpilot.ui.raylib import rl
@@ -8,6 +11,9 @@ import pytest
 
 from openpilot.starpilot.ui import onroad_torque_draw
 from openpilot.starpilot.ui.onroad_torque_draw import TorqueBarPainter
+from openpilot.starpilot.ui.onroad_torque_geometry import TORQUE_ANGLE_SPAN
+from openpilot.starpilot.ui.onroad_torque import TorqueBarWidget
+from openpilot.starpilot.ui.onroad_state import OnroadState, SpeedLimitObservation
 
 
 @contextmanager
@@ -25,7 +31,8 @@ def record_gpu():
     vertices.clear()
     coordinates.clear()
 
-  with patch.object(rl, 'load_shader_from_memory', side_effect=lambda *_: data.loads.append(1) or NS(id=len(data.loads))), \
+  with patch.object(rl, 'cpu', NS(software=False), create=True), \
+       patch.object(rl, 'load_shader_from_memory', side_effect=lambda *_: data.loads.append(1) or NS(id=len(data.loads))), \
        patch.object(rl, 'get_shader_location', side_effect=lambda _, name: names.setdefault(name, len(names))), \
        patch.object(rl, 'set_shader_value', side_effect=upload), \
        patch.object(rl, 'begin_shader_mode'), patch.object(rl, 'end_shader_mode'), \
@@ -66,7 +73,29 @@ def test_native_arc_dimensions_and_opacities_match_the_original_renderer(rect, w
     TorqueBarPainter().render(rl.Rectangle(*rect), torque, 1, width, cap)
   frame, = gpu.frames
   assert frame.uniforms['geometry'] == pytest.approx(expected, abs=.001)
+  _, _, middle_radius, half_thickness = expected
+  drawn_cap = frame.uniforms['style'][0]
+  assert drawn_cap == pytest.approx(half_thickness * (1 if torque == .3 else .25))
+  original_cap = min(cap, half_thickness)
+  expected_extent = (middle_radius + half_thickness - original_cap) * math.sin(math.radians(TORQUE_ANGLE_SPAN / 2)) + original_cap
+  (_, _, end_sine, _) = frame.uniforms['backgroundNormals']
+  assert (middle_radius + half_thickness - drawn_cap) * end_sine + drawn_cap == pytest.approx(expected_extent, abs=.001)
   assert tuple(round(value * 255) for value in frame.uniforms['style'][1:]) == ((63, 229, 229) if torque == .3 else (127, 229, 0))
+
+
+@pytest.mark.parametrize('rect,width,cap', [((0, 0, 476, 240), 536, 7), ((30, 30, 2100, 1020), 2160, 21), ((30, 30, 1800, 1020), 1860, 7)])
+@pytest.mark.parametrize('torque', [-.6, -.2, .2, .6])
+def test_fill_rounded_root_ends_at_the_center_line(rect, width, cap, torque):
+  with record_gpu() as gpu:
+    TorqueBarPainter().render(rl.Rectangle(*rect), torque, 1, width, cap)
+  frame, = gpu.frames
+  _, _, middle_radius, _ = frame.uniforms['geometry']
+  drawn_cap = frame.uniforms['style'][0]
+  normals = frame.uniforms['indicatorNormals']
+  root_sine = normals[2] if torque < 0 else normals[0]
+  assert root_sine * torque > 0
+  end_sine = normals[0] if torque < 0 else normals[2]
+  assert abs(root_sine) * middle_radius == pytest.approx(min(drawn_cap, abs(end_sine) * middle_radius), abs=.01)
 
 
 @pytest.mark.parametrize('rect,width,cap', [((0, 0, 476, 240), 536, 7), ((30, 30, 2100, 1020), 2160, 21)])
@@ -133,3 +162,26 @@ def test_shader_failure_never_paints_the_bounding_rectangle(default_shader_id):
       TorqueBarPainter().render(rl.Rectangle(0, 0, 476, 240), .3, 1, 536, 7)
   assert not gpu.frames
   assert gpu.unloads == ([1] if default_shader_id == 0 else [])
+
+
+@pytest.mark.parametrize('width,rect', [
+  (536, (0, 0, 476, 240)), (2160, (30, 30, 1800, 1020)), (1860, (30, 30, 1800, 1800)),
+])
+@pytest.mark.parametrize('utilization', [-1, -.875, -.75, -.3, .3, .75, .875, 1])
+def test_demand_preserves_original_colors_geometry_and_direction(width, rect, utilization):
+  state = OnroadState(True, True, 15.0, 80.0, SpeedLimitObservation(), lateral_active=True, torque_source_available=True,
+                      torque_utilization=utilization, torque_is_demand=True)
+  frames = []
+  for demand_only in (True, False):
+    widget = TorqueBarWidget()
+    with record_gpu() as gpu:
+      for _ in range(120):
+        widget.render(rl.Rectangle(*rect), replace(state, torque_is_demand=demand_only), width)
+      frames.append(gpu.frames[-1])
+  demand, torque = frames
+  warmth = max(0.0, min(1.0, (abs(widget._torque_filter.x) - .75) * 4))
+  assert demand.uniforms['gradient'][1:] == pytest.approx((1 - warmth * 140 / 255, warmth * 85 / 255, 1 - warmth))
+  assert demand.uniforms == torque.uniforms
+  assert demand.uniforms['indicatorNormals'][0 if utilization < 0 else 2] * utilization > 0
+  assert demand.uniforms['indicatorNormals'] == torque.uniforms['indicatorNormals']
+  assert demand.vertices == torque.vertices

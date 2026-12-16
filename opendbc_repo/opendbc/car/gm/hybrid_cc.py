@@ -54,7 +54,7 @@ class PhysicalSlot:
     return True
 
   def observe(self, stamp: int, raw: bytes, *, bus: int):
-    if stamp <= 0 or stamp <= self.observed_ns:
+    if bus != 0 or stamp <= 0 or stamp <= self.observed_ns:
       return
     if self.observed_ns and stamp - self.observed_ns > TTL_NS:
       self.needs_requalification = True
@@ -62,7 +62,7 @@ class PhysicalSlot:
     self.clear()
     if self.needs_requalification:
       return
-    if bus != 0 or len(raw) != 7 or raw[:3] != bytes(3) or raw[3] not in (1, 0x41) or raw[4] > 3:
+    if len(raw) != 7 or raw[:3] != bytes(3) or raw[3] not in (1, 0x41) or raw[4] > 3:
       return
     phase = UNIQUE_NEUTRAL.get(raw[5] * 256 + raw[6])
     if phase is None or phase == self.last_admitted_phase:
@@ -103,11 +103,14 @@ def physical_semantic(raw: bytes, *, bus: int) -> str | None:
   if bus != 0 or len(raw) != 7 or raw[:3] != bytes(3) or raw[3] not in (1, 0x41) or raw[4] > 3:
     return None
   word = int.from_bytes(raw[5:7], 'big')
-  unique = {0x15EE: 'neutral', 0x1FCC: 'neutral', 0x55AE: 'resume', 0x5F8C: 'resume',
-            0x2ACD: 'main', 0x20EF: 'main', 0x60AF: 'cancel', 0x6A8D: 'cancel'}
+  # OEM receive codes differ from the custom transmit phase table.
+  unique = {0x10FF: 'neutral', 0x15EE: 'neutral', 0x1ADD: 'neutral', 0x1FCC: 'neutral',
+            0x20EF: 'resume', 0x25DE: 'resume', 0x2ACD: 'resume', 0x2FBC: 'resume',
+            0x50BF: 'main', 0x55AE: 'main', 0x5A9D: 'main', 0x5F8C: 'main',
+            0x60AF: 'cancel', 0x659E: 'cancel', 0x6A8D: 'cancel', 0x6F7C: 'cancel'}
   if word in unique:
     return unique[word]
-  if raw == standard_set_bytes(raw[4]):
+  if raw == standard_set_bytes(raw[4]) or (raw[4] == 0 and word in (0x30DF, 0x35CE, 0x3ABD, 0x3FAC)):
     return 'set'
   return None
 
@@ -203,19 +206,21 @@ def lateral_ready(cs, now_ns):
           not cs.out.steerFaultTemporary and not cs.out.steerFaultPermanent)
 
 
-def rearm_ready(cs, now_ns):
-  return (lateral_ready(cs, now_ns) and not cs.out.brakePressed and
+def rearm_ready(cs, now_ns, *, lateral_current=None):
+  if lateral_current is None:
+    lateral_current = lateral_ready(cs, now_ns)
+  return (lateral_current and not cs.out.brakePressed and
           not cs.out.gasPressed and not cs.out.regenBraking)
 
 
-def status_ready(cs, now_ns):
+def status_ready(cs, now_ns, *, rearm_current=None):
   profile = cs.hybrid_profile
   physical = cs.hybrid_status
   return bool(profile is not None and profile.pedal and profile.longitudinal and
-              physical is not None and rearm_ready(cs, now_ns) and
+              physical is not None and (rearm_ready(cs, now_ns) if rearm_current is None else rearm_current) and
               0 < physical.main_ns <= now_ns <= physical.main_ns + 300_000_000 and
               physical.main_on and not physical.brake_pressed and
-              not physical.accelerator_pressed and not physical.sensor_gas and
+              not physical.sensor_gas and
               len(physical.camera_ns) == (0 if profile.removed else 2) and
               all(0 < stamp <= now_ns <= stamp + 1_000_000_000 for stamp in physical.camera_ns))
 
@@ -248,24 +253,24 @@ class HybridPedalCommand:
     target = pedal_fraction(accel, cs.vEgo)
     self.steady = pedal_slew(target, self.steady, accel, cs.vEgo) if self.active_last else target
     self.active_last = True
-    pitch = 0.
-    if orientation is not None and len(orientation) == 3 and cs.vEgo > .25 and math.isfinite(orientation[1]):
-      pitch = math.sin(orientation[1]) * ACCELERATION_DUE_TO_GRAVITY
-      pitch = 0. if pitch > 0. and accel > 0. else min(pitch, .20)
-    radius = .075 * self.cp.wheelbase + .1453
-    drag = .5 * .30 * (1.05 * self.cp.wheelbase + .0679) * 1.225 * cs.vEgo ** 2
-    switch = float(np.interp(cs.vEgo, [.5, 10.], [6150, 5500]))
-    maximum = 2.
-    if acc_tune:
-      maximum, switch = acc_tune_limits(cs.vEgo, maximum, switch, 6150)
-    scaled = radius * (self.cp.mass * float(np.clip(accel + pitch, -4., maximum)) + drag) + 6150
-    gas = int(round(np.clip(scaled, 5500, 8191)))
-    brake = int(round(np.interp(min((scaled - switch) / (radius * self.cp.mass), 0.), [-4., -1.], [400., 0.])))
-    if brake > 0 or stopping:
-      gas = 5500
     command = self.steady
-    if gas > 5500 and cs.cruiseState.standstill and (cs.standstill or cs.vEgo < .3):
-      command = 18. / 255.
+    # These virtual gas and brake values only decide the standstill launch pulse.
+    if not stopping and cs.cruiseState.standstill and (cs.standstill or cs.vEgo < .3):
+      pitch = 0.
+      if orientation is not None and len(orientation) == 3 and cs.vEgo > .25 and math.isfinite(orientation[1]):
+        pitch = math.sin(orientation[1]) * ACCELERATION_DUE_TO_GRAVITY
+        pitch = 0. if pitch > 0. and accel > 0. else min(pitch, .20)
+      radius = .075 * self.cp.wheelbase + .1453
+      drag = .5 * .30 * (1.05 * self.cp.wheelbase + .0679) * 1.225 * cs.vEgo ** 2
+      switch = float(np.interp(cs.vEgo, [.5, 10.], [6150, 5500]))
+      maximum = 2.
+      if acc_tune:
+        maximum, switch = acc_tune_limits(cs.vEgo, maximum, switch, 6150)
+      scaled = radius * (self.cp.mass * float(np.clip(accel + pitch, -4., maximum)) + drag) + 6150
+      gas = int(round(np.clip(scaled, 5500, 8191)))
+      brake = int(round(np.interp(min((scaled - switch) / (radius * self.cp.mass), 0.), [-4., -1.], [400., 0.])))
+      if gas > 5500 and brake == 0:
+        command = 18. / 255.
     if self.recovery:
       command = min(command, pedal_slew(command, 0., accel, cs.vEgo))
       self.steady = command

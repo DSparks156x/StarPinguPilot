@@ -10,11 +10,12 @@ from unittest.mock import Mock, patch
 
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.hyundai.values import CAR as HYUNDAI
+from openpilot.common.test import require_value
 from openpilot.common.params import Params
 from openpilot.starpilot.lateral.lane_change_preferences import KEY, LaneChangePolicy, decode, effective, read_saved, to_value
 from openpilot.starpilot.ui.feature_settings_owner import FeatureSettingsOwner
 from openpilot.starpilot.ui.feature_settings_state import FeaturePage, FeatureSettingsRequest, row_change, row_default
-from openpilot.starpilot.ui.lane_change_feature import AUTO, CLOSE, DELAY, ENABLED, GAP, ONE, PACE, RESET, SPEED, WIDTH
+from openpilot.starpilot.ui.lane_change_feature import AUTO, CLOSE, DELAY, ENABLED, GAP, ONE, PACE, REQUIRE_CRUISE, RESET, SPEED, WIDTH
 from openpilot.starpilot.ui import feature_settings_compact as compact
 from openpilot.starpilot import saved_document
 
@@ -31,6 +32,19 @@ class LaneChangeFeatureTests(unittest.TestCase):
     self.fingerprint = str(self.cp.carFingerprint)
     self.owner = FeatureSettingsOwner(self.params, lambda group: self.parked and group in ("lane_change", "parked_preferences"),
                                       vehicle_fingerprint=lambda: self.fingerprint, vehicle_params=lambda: self.cp)
+
+  def test_cruise_requirement_is_optional_saved_and_resettable_for_stock_and_openpilot_long(self):
+    for openpilot_long in (False, True):
+      self.cp.openpilotLongitudinalControl = openpilot_long
+      row = self.row(REQUIRE_CRUISE)
+      self.assertTrue(row.available)
+      self.assertEqual(row.default_value, "Off")
+      self.assertTrue(self.owner.apply(self.request(row)))
+      self.assertTrue(read_saved(self.params).policy.auto_requires_cruise)
+      reset = row_default(self.row(REQUIRE_CRUISE))
+      assert reset is not None
+      self.assertTrue(self.owner.apply(reset))
+      self.assertFalse(read_saved(self.params).policy.auto_requires_cruise)
 
   def test_default_resets_one_lane_field_without_resetting_other_choices(self):
     row = self.row(AUTO)
@@ -91,7 +105,7 @@ class LaneChangeFeatureTests(unittest.TestCase):
 
   def request(self, row, direction=1):
     request = row_change(row, direction)
-    self.assertIsNotNone(request)
+    assert request is not None
     return FeatureSettingsRequest(request.key, request.expected, request.value, confirmation=True,
                                   vehicle_fingerprint=request.vehicle_fingerprint, capability=request.capability,
                                   dependencies=request.dependencies, display_unit=request.display_unit)
@@ -125,7 +139,7 @@ class LaneChangeFeatureTests(unittest.TestCase):
     self.assertEqual(speed.unit, "mph")
     self.assertEqual(speed.value, "5.0")
     unconfirmed = row_change(speed)
-    self.assertIsNotNone(unconfirmed)
+    assert unconfirmed is not None
     assert unconfirmed is not None
     self.assertFalse(self.owner.apply(unconfirmed))
     self.assertTrue(self.owner.apply(self.request(speed)))
@@ -185,12 +199,16 @@ class LaneChangeFeatureTests(unittest.TestCase):
     self.parked = True
     self.assertTrue(self.owner.apply(auto))
     self.assertTrue(read_saved(self.params).policy.auto_lane_change)
-    self.assertEqual(to_value(read_saved(self.params).policy)["version"], 5)
+    self.assertEqual(to_value(read_saved(self.params).policy)["version"], 7)
     self.assertTrue(self.owner.apply(self.request(self.row(DELAY))))
     self.assertEqual(read_saved(self.params).policy.auto_delay_s, 1.1)
+    self.assertEqual(self.row(WIDTH).value, "9.0")
     self.assertTrue(self.owner.apply(self.request(self.row(WIDTH))))
-    self.assertAlmostEqual(read_saved(self.params).policy.minimum_lane_width_m,
-                           0.1 * 0.3048)
+    self.assertAlmostEqual(read_saved(self.params).policy.minimum_lane_width_m, 9.1 * 0.3048)
+    reset = row_default(self.row(WIDTH))
+    assert reset is not None
+    self.assertTrue(self.owner.apply(reset))
+    self.assertEqual(read_saved(self.params).policy.minimum_lane_width_m, 9.0 * 0.3048)
 
   def test_staged_save_rejects_concurrent_source_change(self):
     request = self.request(self.row(ONE))
@@ -311,8 +329,8 @@ class LaneChangeFeatureTests(unittest.TestCase):
         self.assertIsNone(decode(raw))
         if len(raw) > 512:
           self.assertFalse(self.row(RESET).available)
-    self.assertEqual(to_value(LaneChangePolicy())["version"], 5)
-    self.assertFalse(decode(b'{"version":1,"enabled":true,"minimumSpeedMps":8.9408,"onePerSignal":false}').auto_lane_change)
+    self.assertEqual(to_value(LaneChangePolicy())["version"], 7)
+    self.assertFalse(require_value(decode(b'{"version":1,"enabled":true,"minimumSpeedMps":8.9408,"onePerSignal":false}')).auto_lane_change)
     with self.assertRaises(ValueError):
       to_value(LaneChangePolicy(minimum_speed_mps=int("9" * 350)))
 

@@ -59,6 +59,7 @@ class ConditionalModeHost:
     selected_t_follow_s: float | None = None,
     selected_t_follow_observed_mono_ns: int | None = None,
     settings_owner: ConditionalSettingsOwner | None = None,
+    cruise_ceiling_mps: float | None = None,
   ) -> HostProposal:
     signal_options = None
     settings_revision = None
@@ -120,6 +121,7 @@ class ConditionalModeHost:
       selected_t_follow_observed_mono_ns=selected_t_follow_observed_mono_ns,
       owner_context=owner_context,
       signal_options=signal_options,
+      cruise_ceiling_mps=cruise_ceiling_mps,
     )
     authority = projected.authority
     if authority is not None and authority.fresh and (not authority.system_long_capable or authority.safe_mode or
@@ -134,7 +136,8 @@ class ConditionalModeHost:
     )
     manual_valid = manual_valid or (selection.choice is ModeChoice.STOCK and self.projector.stop_detector.committed)
     if (
-      safe_value is None
+      safe_mode is None
+      or safe_value is None
       or safe_value is True
       or not self.projector.barrier_mono_ns < safe_mode.observed_mono_ns
       or not manual_valid

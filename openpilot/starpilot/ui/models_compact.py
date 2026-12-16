@@ -5,9 +5,10 @@ import time
 from typing import Protocol
 
 from openpilot.starpilot.ui.feature_settings_state import FeatureSettingsState
-from openpilot.starpilot.ui.models_state import big_none_label, model_action_allowed, model_catalog_rows, model_display_text as _display_text
+from openpilot.starpilot.ui.models_state import (big_none_label, model_action_allowed, model_catalog_rows, model_needs_gpu, model_request,
+                                                model_display_text as _display_text)
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.system.ui.widgets.scroller import NavScroller
+from openpilot.starpilot.ui.umbra.menu_rows import ReadingPage as NavScroller
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, BigDialog
 
@@ -18,7 +19,8 @@ def _grey_card(title: str, value: str) -> GreyBigButton:
 
 class ModelSession(Protocol):
   def model_snapshot(self) -> FeatureSettingsState: ...
-  def model_manager_snapshot(self) -> dict: ...
+  def model_manager_snapshot(self, fresh: bool = False) -> dict | None: ...
+  def model_read_ready(self) -> bool: ...
   def model_manager_action(self, action: str, payload: dict) -> dict: ...
 
 
@@ -32,7 +34,11 @@ class _ModelsPage(NavScroller):
     self.sort_mode = "date"
 
   def render(self, rect=None):
-    self.owner.refresh_visible(self)
+    # Keep the original row alive until the widget has processed the release.
+    if self.owner.session.model_read_ready():
+      self.next_refresh = 0
+    if not self.is_pressed and not any(event.left_pressed or event.left_released for event in gui_app.mouse_events):
+      self.owner.refresh_visible(self)
     return super().render(rect)
 
 
@@ -51,9 +57,9 @@ class ModelsCompact:
     button.set_click_callback(self.open)
     return button
 
-  def _snapshot(self) -> dict | None:
+  def _snapshot(self, *, action: bool = False) -> dict | None:
     try:
-      data = self.session.model_manager_snapshot()
+      data = self.session.model_manager_snapshot(fresh=True) if action else self.session.model_manager_snapshot()
       if isinstance(data, dict) and data.get("schemaVersion") == 1 and isinstance(data.get("models"), list):
         return data
     except (AttributeError, OSError, ValueError):
@@ -86,6 +92,7 @@ class ModelsCompact:
   @staticmethod
   def _button(title: str, value: str, callback: Callable, enabled: bool = True) -> BigButton:
     button = BigButton(_display_text(title).lower(), _display_text(value).lower(), scroll=True)
+    button.trial_title=_display_text(title)
     button.set_click_callback(callback)
     button.set_enabled(enabled)
     return button
@@ -133,7 +140,7 @@ class ModelsCompact:
       cards.append(self._button("none", big_none_label(data).lower() if jetlink else "always use active small",
                                 lambda: self._action(page, "active", profile="big"), model_action_allowed(data, "active", profile="big")))
     rows = model_catalog_rows(data, page.sort_mode, profile, installed_only=bool(profile))
-    for model in rows:
+    def make_card(model):
       mid = model["value"]
       tags = ["runs over jetlink" if jetlink else "installed" if model.get("installed") else
               model.get("unavailableReason", "download required")]
@@ -145,8 +152,13 @@ class ModelsCompact:
       if model.get("communityFavorite"):
         tags.append("community pick")
       callback = (lambda m=mid: self._action(page, "active", m, profile)) if profile else lambda m=mid: self.open("details", model_id=m)
-      cards.append(self._button(model.get("label", mid), " · ".join(tags), callback,
-                                not profile or model_action_allowed(data, "active", model, profile)))
+      return self._button(model.get("label", mid), " · ".join(tags), callback,
+                                not profile or model_action_allowed(data, "active", model, profile))
+    prepare_catalog = getattr(page, 'prepare_catalog', None)
+    if callable(prepare_catalog) and rows:
+      prepare_catalog(rows, make_card)
+    else:
+      cards.extend(make_card(model) for model in rows)
     if not rows:
       cards.append(_grey_card("no models", "no models match this filter"))
     return cards
@@ -187,42 +199,20 @@ class ModelsCompact:
   def _action(self, page: _ModelsPage, action: str, model_id: str = "", profile: str = "", confirmed: bool = False) -> None:
     if gui_app.get_active_widget() is not page:
       return
-    data = self._snapshot()
+    data = self._snapshot(action=True)
     model = next((m for m in data["models"] if m["value"] == model_id), None) if data else None
-    if data is None or model_id and model is None or not model_action_allowed(data, action, model, profile):
+    needs_gpu = bool(data) and model_needs_gpu(data, action, model)
+    request = model_request(data, action, model_id, profile, allow_gpu=needs_gpu and confirmed) if data else None
+    if request is None:
       gui_app.push_widget(BigDialog("action unavailable", "Turn off the vehicle, then refresh the model list and try again."))
       return
-    needs_gpu = (action == "download" and model and model.get("requiresGpu") and not model.get("gpuAvailable") or
-                 action == "download_all" and any(not m.get("installed") and m.get("downloadAvailable") and m.get("requiresGpu") and
-                                                   not m.get("gpuAvailable") for m in data["models"]))
     if not confirmed and (action == "delete" or needs_gpu):
       question = f"delete {model.get('label', model_id)}?" if action == "delete" and model else "download gpu models? an external gpu is needed to run them"
       gui_app.push_widget(BigConfirmationDialog(question.lower(), gui_app.texture("icons_mici/settings/device/uninstall.png", 64, 64),
                                                 lambda: self._action(page, action, model_id, profile, True), red=action == "delete"))
       return
-    payload: dict = {}
-    if action == "active":
-      payload = {"profile": profile, "model": model_id}
-    elif action == "preferences":
-      favorites = [m["value"] for m in data["models"] if m.get("userFavorite") and m["value"] != model_id]
-      if model and not model.get("userFavorite"):
-        favorites.append(model_id)
-      payload = {"userFavorites": favorites}
-    elif action == "randomizer":
-      payload = {"randomizer": not data.get("randomizer", False)}
-      action = "preferences"
-    elif action == "exclusion":
-      excluded = [m["value"] for m in data["models"] if m.get("blacklisted") and m["value"] != model_id]
-      if model and not model.get("blacklisted"):
-        excluded.append(model_id)
-      payload = {"blacklistedModels": excluded}
-      action = "preferences"
-    elif action in ("download", "delete"):
-      payload = {"model": model_id}
-    if action in ("download", "download_all"):
-      payload["allowGpuWithoutGpu"] = bool(needs_gpu and confirmed)
     try:
-      result = self.session.model_manager_action(action, payload)
+      result = self.session.model_manager_action(*request)
       self._populate(page, self.session.model_snapshot(), self._snapshot())
       if action == "active":
         gui_app.push_widget(BigDialog("selection saved", result.get("message", "Takes effect at the next start.")))

@@ -383,3 +383,99 @@ def test_ios_bundle_id_can_subscribe(tmp_path):
     assert snapshot['appSubscriptions'][0]['appId'] == 'link.galaxy.bluetooth.natehuby76'
   finally:
     owner.close()
+
+
+def test_battery_job_survives_restart_and_reaches_every_channel_with_voltage(tmp_path, monkeypatch):
+  clock = [100.]
+  calls = []
+  events = [{'eventId': 'c' * 32, 'kind': 'battery', 'wallTimeNs': int(101e9), 'voltage': 120, 'cutoff': 118}]
+  root = tmp_path / 'notifications'
+  owner = NotificationOwner(root, store(), clock=lambda: clock[0], transport=lambda *args: calls.append(args) or 503)
+  configure(owner, 'ntfy')
+  owner.store = store(events)
+  clock[0] = 101.
+  owner.tick()
+  owner.close()
+  owner = NotificationOwner(root, store(events), clock=lambda: clock[0], transport=lambda *args: calls.append(args) or 204)
+  try:
+    assert owner.available
+    job = calls[0][3]
+    assert job['kind'] == 'battery' and (job['voltage'], job['cutoff']) == (120, 118)
+  finally:
+    owner.close()
+
+  posts = []
+  response = SimpleNamespace(status_code=204, close=lambda: None)
+  monkeypatch.setattr('openpilot.starpilot.sentry_mode.notifications.requests.post', lambda *args, **kwargs: posts.append(kwargs) or response)
+  owner = NotificationOwner(tmp_path / 'sending', SimpleNamespace(snapshot=lambda: {'events': []}, images=lambda _: []))
+  try:
+    text = 'Car battery is low (12.0 V). The device and Sentry turn off at 11.8 V.'
+    job = {'eventId': 'c' * 32, 'kind': 'battery', 'created': 1000.0, 'voltage': 120, 'cutoff': 118}
+    for name in ('ntfy', 'discord', 'webhook'):
+      owner._send(name, {'token': '', 'url': 'https://example.test'}, None, job, 'key', '')
+    assert posts[0]['data'] == text.encode() and posts[0]['headers']['Tags'] == 'battery,car'
+    assert posts[1]['json']['content'] == 'StarPilot Sentry Mode: ' + text
+    assert json.loads(posts[2]['data']['event'])['voltage'] == 120
+    owner._send('appPush', {'url': 'https://relay.example'}, {'token': 't', 'appId': 'com.starpilot.galaxy', 'label': 'Phone'}, job, 'key', '')
+    assert posts[3]['json']['kind'] == 'battery' and posts[3]['json']['detail'] == text
+    owner._send('appPush', {'url': 'https://relay.example'}, {'token': 't', 'appId': 'com.starpilot.galaxy', 'label': 'Phone'},
+                {**job, 'kind': 'warning'}, 'key', '')
+    assert 'detail' not in posts[4]['json']
+  finally:
+    owner.close()
+
+
+def test_saved_alert_preferences_survive_restart(tmp_path):
+  root = tmp_path / 'notifications'
+  owner = NotificationOwner(root, store(), clock=lambda: 100.)
+  try:
+    configure(owner, 'ntfy')
+  finally:
+    owner.close()
+  path = root / 'state.json'
+  saved = json.loads(path.read_bytes())
+  saved['alerts'] = {'motion': {'enabled': False, 'since': 0}, 'battery': {'enabled': True, 'since': 102}}
+  path.write_text(json.dumps(saved))
+  events = [{'eventId': str(i) * 32, 'kind': kind, 'wallTimeNs': int((100 + i) * 1e9), 'voltage': 120, 'cutoff': 118}
+            for i, kind in enumerate(('warning', 'battery', 'alarm', 'battery'), 1)]
+  sent = []
+  owner = NotificationOwner(root, store(events), clock=lambda: 105., transport=lambda *args: sent.append(args[3]['eventId']) or 200)
+  try:
+    assert owner.snapshot()['channels']['ntfy']['enabled']
+    owner.tick()
+    assert sent == ['4' * 32]
+    assert owner.snapshot()['channels']['ntfy']['pending'] == 0
+    assert json.loads(path.read_bytes())['alerts'] == saved['alerts']
+  finally:
+    owner.close()
+
+
+def test_alert_toggles_mute_only_their_kind_and_cancel_pending_jobs(tmp_path):
+  clock = [100.]
+  sent = []
+  events = []
+  owner = NotificationOwner(tmp_path / 'notifications', store(events), clock=lambda: clock[0],
+                            transport=lambda *args: sent.append(args[3]['kind']) or 200)
+  try:
+    configure(owner, 'ntfy')
+    assert owner.snapshot()['alerts'] == {'motion': True, 'battery': True}
+    assert owner.action({'action': 'setAlert', 'alert': 'motion', 'enabled': False})['alerts'] == {'motion': False, 'battery': True}
+    events.extend([{'eventId': '1' * 32, 'kind': 'warning', 'wallTimeNs': int(101e9)},
+                   {'eventId': '2' * 32, 'kind': 'battery', 'wallTimeNs': int(102e9), 'voltage': 120, 'cutoff': 118}])
+    clock[0] = 103.
+    owner.tick()
+    assert sent == ['battery']
+
+    clock[0] = 110.
+    owner.action({'action': 'setAlert', 'alert': 'motion', 'enabled': True})
+    owner.tick()
+    assert sent == ['battery']
+
+    owner._enqueue({'eventId': '3' * 32, 'kind': 'alarm', 'wallTimeNs': int(111e9)})
+    assert owner.snapshot()['channels']['ntfy']['pending'] == 1
+    owner.action({'action': 'setAlert', 'alert': 'motion', 'enabled': False})
+    assert owner.snapshot()['channels']['ntfy']['pending'] == 0
+    with pytest.raises(ValueError):
+      owner.action({'action': 'setAlert', 'alert': 'selfie', 'enabled': False})
+  finally:
+    owner.close()

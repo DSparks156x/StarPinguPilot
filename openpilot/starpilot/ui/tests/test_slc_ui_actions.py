@@ -6,17 +6,14 @@ import unittest
 from unittest.mock import Mock
 
 from openpilot.starpilot.ui.onroad_state import (ObservationKind, OnroadInput, OnroadState,
-                                                 SlcActionKind, SlcUiRequest, SpeedLimitObservation, slc_action_bounds, slc_controls, speed_limit_bounds)
+                                                 SlcActionKind, SlcUiRequest, SpeedLimitObservation, slc_controls, speed_limit_bounds)
 from openpilot.starpilot.ui.presentation import Profile
 from openpilot.starpilot.ui.preview_home import reference_state
 from openpilot.starpilot.ui.preview_settings import reference_settings_state
 from openpilot.starpilot.ui.shell import ShellInput, ShellMode, ShellSnapshot
 from openpilot.starpilot.ui.slc_action_dispatch import SlcActionDispatcher
 
-from openpilot.starpilot.ui.large_speed_geometry import sources_extent
-from openpilot.starpilot.ui.onroad_customization import default_document, placement, validate_document
-from openpilot.starpilot.ui.onroad_torque_geometry import maximum_footprint
-from openpilot.starpilot.ui.tests.test_onroad_customization import road
+from openpilot.starpilot.ui.onroad_customization import default_document, validate_document
 
 
 NOW = 10_000_000_000
@@ -57,15 +54,16 @@ def tap_control(touch, current, kind):
   touch.release(x, y, current)
 
 
-def test_dispatcher_can_dismiss_retained_choice_without_authorizing_stale_accept():
-  current = native_state(presentation=0)
-  current.observationKind, current.source, current.speedLimit = 'unknown', 'none', 0.
-  publisher = Mock()
-  dispatch = SlcActionDispatcher(publisher, lambda now: current, clock=lambda: NOW)
-  request = SlcUiRequest(SlcActionKind.ACCEPT, current.sessionId, current.decisionId, 0, 22.)
-  assert not dispatch.dispatch(request)
-  assert dispatch.dispatch(replace(request, kind=SlcActionKind.REJECT))
-  assert publisher.send.call_count == 1
+def test_dispatcher_can_accept_or_reject_the_presented_choice_during_a_source_gap():
+  for kind in (SlcActionKind.ACCEPT, SlcActionKind.REJECT):
+    current = native_state()
+    current.observationKind, current.source, current.speedLimit = 'unknown', 'none', 0.
+    publisher = Mock()
+    dispatch = SlcActionDispatcher(publisher, lambda now, current=current: current, clock=lambda: NOW)
+    request = SlcUiRequest(kind, current.sessionId, current.decisionId, current.presentationId, 22.)
+    assert not dispatch.dispatch(replace(request, presentation_id=0))
+    assert dispatch.dispatch(request)
+    assert publisher.send.call_count == 1
 
 
 class TestSlcTouch(unittest.TestCase):
@@ -85,20 +83,27 @@ class TestSlcTouch(unittest.TestCase):
         left, top, right, bottom = control.bounds
         x, y = (left + right) / 2, (top + bottom) / 2
         for drift in (0, 6, 12):
-          tap_sign(touch, current)
+          if not touch.present(current).slc_prompt_open:
+            tap_sign(touch, current)
           touch.press(x, y, current)
           self.assertEqual(touch.pressed_action, control.request)
           touch.release(x + drift, y + drift, current)
           self.assertEqual(emitted.pop(), control.request)
-        tap_sign(touch, current)
+        if not touch.present(current).slc_prompt_open:
+          tap_sign(touch, current)
         touch.press(x, y, current)
         touch.move(right + 1, y, current)
         touch.release(x, y, current)
         self.assertFalse(emitted)
         self.assertIsNone(touch.pressed_action)
-      tap_sign(touch, current)
-      x = (controls[0].bounds[2] + controls[1].bounds[0]) / 2
-      y = (controls[0].bounds[1] + controls[0].bounds[3]) / 2
+      if not touch.present(current).slc_prompt_open:
+        tap_sign(touch, current)
+      if profile == Profile.LARGE:
+        x = (controls[0].bounds[0] + controls[0].bounds[2]) / 2
+        y = (controls[0].bounds[3] + controls[1].bounds[1]) / 2
+      else:
+        x = (controls[0].bounds[2] + controls[1].bounds[0]) / 2
+        y = (controls[0].bounds[1] + controls[0].bounds[3]) / 2
       touch.press(x, y, current)
       touch.release(x, y, current)
       self.assertFalse(emitted)
@@ -187,8 +192,10 @@ class TestSlcTouch(unittest.TestCase):
         emitted = []
         touch = OnroadInput(emitted.append, profile)
         self.assertEqual(slc_controls(profile, current), ())
-        first, last = slc_action_bounds(profile, current)
-        x, y = (first[0] + last[2]) / 2, (first[1] + last[3]) / 2
+        bounds = speed_limit_bounds(profile, current)
+        assert bounds is not None
+        left, top, right, bottom = bounds
+        x, y = (left + right) / 2, (top + bottom) / 2
         touch.press(x, y, current)
         touch.release(x, y, current)
         self.assertFalse(emitted)
@@ -237,6 +244,18 @@ class TestSlcDispatcher(unittest.TestCase):
     self.assertFalse(dispatcher.dispatch(request))
     self.assertEqual(publisher.send.call_count, 1)
 
+  def test_adopt_preserves_the_wheel_timestamp_on_the_wire(self):
+    current = native_state(pending=False)
+    request = SlcUiRequest(SlcActionKind.ADOPT, "drive-session", 7, 9, 22.0)
+    wheel_ns = NOW - 30_000_000
+    for options, expected in (({}, 0), ({"wheel_observed_ns": wheel_ns}, wheel_ns)):
+      publisher = Mock()
+      dispatcher = SlcActionDispatcher(publisher, lambda _: current, lambda: NOW)
+      self.assertTrue(dispatcher.dispatch(request, **options))
+      message = publisher.send.call_args.args[1]
+      self.assertEqual(message.logMonoTime, NOW)
+      self.assertEqual(message.slcAction.wheelAdoptMonoTime, expected)
+
   def test_failed_publish_does_not_acknowledge_or_mutate_state(self):
     current = native_state()
     publisher = Mock()
@@ -248,36 +267,17 @@ class TestSlcDispatcher(unittest.TestCase):
     self.assertTrue(current.hasPending)
 
 
-def test_compact_actions_center_on_road_and_clear_full_torque():
-  state = road()
-  first, last = slc_action_bounds(Profile.COMPACT, state)
-  assert (first[0] + last[2]) / 2 == 476 / 2
-  torque_top = maximum_footprint(0, 0, 476, 240, 536)[1]
-  assert last[3] < torque_top
-
-
-def test_large_attached_actions_follow_source_row_and_custom_actions_stay_put():
-  state = road()
-  before = slc_action_bounds(Profile.LARGE, state)
-  state.customization['speedSources'] = True
-  state = replace(state, customization=validate_document(state.customization))
-  after = slc_action_bounds(Profile.LARGE, state)
-  assert after[0][1] - before[0][1] == sources_extent(state.customization) - 16
-  assert after[0][:2] == tuple(placement(state.customization, Profile.LARGE, 'speed_limit_actions')[key] for key in ('x', 'y'))
-  state.customization['layouts']['large']['speed_limit_actions'].update(x=600, y=500)
-  assert slc_action_bounds(Profile.LARGE, state)[0][:2] == (600, 500)
-
-
 def test_v10_default_migration_preserves_unrelated_customization_and_optional_widgets():
   old = default_document()
   old['version'] = 10
-  old['layouts']['compact']['speed_limit_actions'].update(x=128, y=186)
+  old['layouts']['large']['cruise_limits'].update(x=88, y=75)
+  old['layouts']['compact']['speed_limit_actions'] = {'x': 128, 'y': 186, 'enabled': True}
   old['layouts']['compact']['clock'].update(x=168, y=92, enabled=True)
   old['layouts']['compact']['driving_mode_descriptions'].update(x=162, y=22, enabled=True)
-  old['layouts']['large']['speed_limit_actions'].update(x=100, y=296)
+  old['layouts']['large']['speed_limit_actions'] = {'x': 100, 'y': 296, 'enabled': True}
   old['layouts']['large']['current_speed'].update(x=800, y=120)
   migrated = validate_document(old)
-  assert migrated['layouts']['compact']['speed_limit_actions'] == {'x': 146, 'y': 44, 'enabled': True}
+  assert all('speed_limit_actions' not in layout for layout in migrated['layouts'].values())
   assert migrated['layouts']['large']['current_speed'] == old['layouts']['large']['current_speed']
   clock = migrated['layouts']['compact']['clock']
   mode = migrated['layouts']['compact']['driving_mode_descriptions']
@@ -287,11 +287,12 @@ def test_v10_default_migration_preserves_unrelated_customization_and_optional_wi
 
 
 def test_large_controls_with_source_card_clear_the_default_cem_gauge():
-  state = road()
-  state.customization.update(speedSources=True, speedSourcesCard=True)
-  state = replace(state, customization=validate_document(state.customization))
-  bounds = slc_action_bounds(Profile.LARGE, state)
-  assert bounds[-1][3] < state.customization['layouts']['large']['cem_gauge']['y']
+  current = replace(state(), slc_prompt_open=True)
+  current.customization.update(speedSources=True, speedSourcesCard=True)
+  current = replace(current, customization=validate_document(current.customization))
+  controls = slc_controls(Profile.LARGE, current)
+  assert len(controls) == 2
+  assert controls[-1].bounds[3] < current.customization['layouts']['large']['cem_gauge']['y']
 
 
 if __name__ == "__main__":

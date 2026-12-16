@@ -26,6 +26,8 @@ uniform sampler2D texture1;
 uniform vec2 uCropMin;
 uniform vec2 uCropSize;
 uniform int uFlipX;
+uniform vec3 uGain;
+uniform float uSaturation;
 out vec4 fragColor;
 
 const float BUBBLE_REFRACTION = 0.016;
@@ -60,6 +62,9 @@ void main() {
   float y = texture(texture0, uv).r;
   vec2 c = texture(texture1, uv).ra - 0.5;
   vec3 rgb = vec3(y + 1.402 * c.y, y - 0.344 * c.x - 0.714 * c.y, y + 1.772 * c.x);
+  // Cancel the cabin camera's magenta cast; leave clipped highlights white.
+  rgb = mix(rgb * uGain, rgb, smoothstep(0.95, 1.0, max(rgb.r, max(rgb.g, rgb.b))));
+  rgb = mix(vec3(dot(rgb, vec3(0.299, 0.587, 0.114))), rgb, uSaturation);
 
   // Keep the interior gradient and use cheap analytic lighting instead of specular math.
   float edgeShade = smoothstep(0.22, 0.98, radius);
@@ -77,6 +82,9 @@ void main() {
 }
 """
 
+# Keep the selected compact outer silhouette as the border grows inward.
+COMPACT_CORNER_FRACTION = 36.53333333333333 / 240
+
 PIP_CURVED_FRAGMENT_SHADER = PIP_SHADER_VERSION + """
 in vec2 fragTexCoord;
 uniform sampler2D texture0;
@@ -84,10 +92,12 @@ uniform sampler2D texture1;
 uniform vec2 uCropMin;
 uniform vec2 uCropSize;
 uniform int uFlipX;
+uniform vec3 uGain;
+uniform float uSaturation;
 uniform vec2 uRectSize;
 out vec4 fragColor;
 
-const float CORNER_RADIUS_FRACTION = 0.22;
+const float CORNER_RADIUS_FRACTION = """ + str(COMPACT_CORNER_FRACTION) + """;
 const float CURVE_AMOUNT = 0.07;
 const float EDGE_DARKEN = 0.14;
 const float RIM_BLEND = 0.06;
@@ -129,6 +139,9 @@ void main() {
   float y = texture(texture0, uv).r;
   vec2 c = texture(texture1, uv).ra - 0.5;
   vec3 rgb = vec3(y + 1.402 * c.y, y - 0.344 * c.x - 0.714 * c.y, y + 1.772 * c.x);
+  // Cancel the cabin camera's magenta cast; leave clipped highlights white.
+  rgb = mix(rgb * uGain, rgb, smoothstep(0.95, 1.0, max(rgb.r, max(rgb.g, rgb.b))));
+  rgb = mix(vec3(dot(rgb, vec3(0.299, 0.587, 0.114))), rgb, uSaturation);
 
   // Let the rim blend into the camera image and the UI underneath it.
   float edgeShade = smoothstep(-radius, 0.0, dist);

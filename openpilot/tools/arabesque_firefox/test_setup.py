@@ -29,7 +29,9 @@ def test_corrupt_cached_package_is_rejected(tmp_path):
 
 
 def test_shipped_offline_payload_matches_the_pinned_bundle():
-  offline = Path(setup.__file__).with_name('offline')
+  setup_file = setup.__file__
+  assert setup_file is not None
+  offline = Path(setup_file).with_name('offline')
   expected = set()
   for package in setup.approved()['packages']:
     digest = package.get('sha512', package.get('sha256'))
@@ -123,7 +125,7 @@ def test_preparation_refuses_unprivileged_host_without_writing(tmp_path, monkeyp
   assert not (tmp_path / 'browser').exists()
 
 
-@pytest.mark.parametrize('version', ['19.8.1', '20.2-starpilot.1', '20.2.1', '20.2.2'])
+@pytest.mark.parametrize('version', ['19.8.1', '20.2-starpilot.1', '20.2.1', '20.2.2', '20.5.1', '20.5.2'])
 def test_private_display_bundle_has_an_explicit_agnos_allowlist(tmp_path, monkeypatch, version):
   target = setup.approved()
   version_file = tmp_path / 'VERSION'

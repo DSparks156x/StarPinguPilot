@@ -1,12 +1,15 @@
 """H.265 is an opt-in for a car that offers nothing else; every car with an H.264 mode is chosen exactly as before."""
 import itertools
+from collections import deque
 
 import pytest
 
 from openpilot.starpilot.system.starport import hw_encoder
 from openpilot.starpilot.system.starport.hw_encoder import HEVC_AUD, normalize_access_unit_hevc
-from openpilot.starpilot.system.starport.session import (CODEC_H264_BP, CODEC_H265, START_CODE, VideoMode, choose_video_mode,
-                                                         codec_config, codec_config_hevc, wire_frame, wire_frame_hevc)
+from openpilot.starpilot.system.starport.session import (CODEC_H264_BP, CODEC_H265, START_CODE, VIDEO_UI_CONFIG_REPLY,
+                                                         VIDEO_UI_CONFIG_REQUEST, ProjectionSession, VideoMode, choose_video_mode,
+                                                         codec_config, codec_config_hevc, field, hevc_keyframe_summary,
+                                                         wire_frame, wire_frame_hevc)
 
 SC = b"\x00\x00\x00\x01"
 
@@ -111,3 +114,172 @@ def test_h265_never_falls_back_to_another_codec(monkeypatch, tmp_path):
 
 def test_video_mode_defaults_to_h264():
   assert VideoMode(3, 0, 1280, 720, 30, 0, 240).codec == CODEC_H264_BP
+
+
+def ui_config_body():
+  from openpilot.starpilot.system.starport.session import field
+
+  def insets(top, bottom):
+    return field(1, top) + field(2, bottom) + field(3, 0) + field(4, 0)
+  return field(1, field(1, insets(0, 541)) + field(2, insets(0, 0)) + field(3, insets(0, 0)) + field(4, 0) + field(5, 1))
+
+
+def video_session(codec):
+  sent, events = [], []
+
+  class VideoSession(ProjectionSession):
+    def send(self, channel: int, kind: int, body: bytes = b"", encrypted: bool = True, control: bool = False,
+             *, deadline: float | None = None) -> int:
+      sent.append((channel, kind, body))
+      return 1
+
+  session = VideoSession.__new__(VideoSession)
+  session.audio = session.nav = None
+  session.mode = VideoMode(1, 2, 720, 1280, 60, 0, 541, codec=codec)
+  session.ignored_counts = {}
+  session.last_ui_config = b""
+  session.touch = None
+  session.touch_events = deque()
+  session._log = lambda name, **values: events.append(name)
+  return session, sent, events
+
+
+@pytest.mark.parametrize("codec", [CODEC_H265, CODEC_H264_BP])
+def test_session_answers_the_ui_config_request_with_the_same_config(codec):
+  session, sent, events = video_session(codec)
+  body = ui_config_body()
+  session.handle(1, VIDEO_UI_CONFIG_REQUEST, body)
+  assert sent == [(1, VIDEO_UI_CONFIG_REPLY, body)]
+  assert events[0] == "ui_config_request"
+
+
+def test_repeated_ui_config_request_is_logged_once():
+  session, sent, events = video_session(CODEC_H264_BP)
+  session.handle(1, VIDEO_UI_CONFIG_REQUEST, ui_config_body())
+  session.handle(1, VIDEO_UI_CONFIG_REQUEST, ui_config_body())
+  assert events.count("ui_config_request") == 1 and len(sent) == 2
+
+
+def ford_insets(right):
+  return field(1, field(1, field(1, 66) + field(2, 66) + field(3, 0) + field(4, right)))
+
+
+def test_ford_split_screen_moves_the_picture_into_the_visible_area_and_back():
+  session, _, events = video_session(CODEC_H264_BP)
+  session.mode = VideoMode(1, 1, 1280, 720, 60, 0, 132, content_left=0, content_top=66)
+  session.handle(1, VIDEO_UI_CONFIG_REQUEST, ford_insets(390))
+  assert (session.mode.margin_width, session.mode.content_left, session.mode.content_top) == (390, 0, 66)
+  assert session.layout_changed and "layout_changed" in events
+  session.layout_changed = False
+  session.handle(1, VIDEO_UI_CONFIG_REQUEST, ford_insets(0))
+  assert session.mode.margin_width == 0 and session.layout_changed
+
+
+def test_insets_matching_the_centered_picture_do_not_restart_it():
+  session, _, _ = video_session(CODEC_H264_BP)
+  session.mode = VideoMode(1, 1, 1280, 720, 60, 200, 0)
+  session.handle(1, VIDEO_UI_CONFIG_REQUEST, field(1, field(1, field(1, 0) + field(2, 0) + field(3, 100) + field(4, 100))))
+  assert session.mode.content_left is None and not session.layout_changed
+
+
+def test_insets_that_change_the_height_are_not_applied():
+  session, _, events = video_session(CODEC_H264_BP)
+  session.mode = VideoMode(1, 1, 1280, 720, 60, 0, 132, content_left=0, content_top=66)
+  session.handle(1, VIDEO_UI_CONFIG_REQUEST, field(1, field(1, field(1, 0) + field(2, 0) + field(3, 0) + field(4, 390))))
+  assert session.mode.margin_width == 0 and not session.layout_changed and "ui_config_unapplied" in events
+
+
+def test_ui_config_insets_reads_the_margins():
+  from openpilot.starpilot.system.starport.session import field, ui_config_insets
+  from openpilot.starpilot.system.starport.wire import parse_fields
+  insets = field(1, 66) + field(2, 66) + field(3, 0) + field(4, 390)
+  assert ui_config_insets(parse_fields(field(1, field(1, insets)))) == {"top": 66, "bottom": 66, "left": 0, "right": 390}
+  assert ui_config_insets({}) == {}
+  assert ui_config_insets({1: [5]}) == {}
+
+
+def test_keyframe_summary_reads_tier_and_level_through_emulation_prevention():
+  sps_main = bytes([33 << 1, 1, 0x01, 0x01, 0x60, 0, 0, 3, 0, 0x90, 0, 0, 3, 0, 0, 3, 0, 123, 0xA0])
+  sps_high = bytes([33 << 1, 1, 0x01, 0x21, 0x60, 0, 0, 3, 0, 0x90, 0, 0, 3, 0, 0, 3, 0, 150, 0xA0])
+  frame = SC + bytes([32 << 1, 1, 5]) + SC + sps_main + SC + bytes([34 << 1, 1, 7]) + SC + bytes([19 << 1, 1, 9])
+  assert hevc_keyframe_summary(frame) == {"nal_types": [32, 33, 34, 19], "tier": "main", "profile": 1, "level": 4.1}
+  assert hevc_keyframe_summary(SC + sps_high)["tier"] == "high"
+  assert hevc_keyframe_summary(SC + sps_high)["level"] == 5.0
+
+
+@pytest.fixture(scope="module")
+def identity(tmp_path_factory):
+  from openpilot.starpilot.system.starport.tests.fake_head_unit import make_identity
+  return make_identity(tmp_path_factory.mktemp("identity"))
+
+
+def logging_session(identity, codec, test_mode):
+  import socket
+  from openpilot.starpilot.system.starport.session import AV_MEDIA_ACK, field
+  events = []
+
+  class TestModeSession(ProjectionSession):
+    def send(self, channel: int, kind: int, body: bytes = b"", encrypted: bool = True, control: bool = False,
+             *, deadline: float | None = None) -> int:
+      return 1
+
+  peer, _ = socket.socketpair()
+  session = TestModeSession(peer, str(identity["phone_cert"]), str(identity["phone_key"]),
+                            lambda name, **values: events.append((name, values)))
+  session.mode = VideoMode(1, 2, 720, 1280, 60, 0, 541, codec=codec)
+  session.focused, session.window, session.keyframe_test = True, 16, test_mode
+  h264 = b"".join(SC + bytes([kind, 1]) for kind in (0x09, 0x67, 0x68, 0x65))
+  keyframe = au(35, 32, 33, 34, 19) if codec == CODEC_H265 else h264
+  session.send_frame(keyframe, 1000, keyframe=True)
+  session.handle(1, AV_MEDIA_ACK, field(1, session.session_id) + field(2, 1))
+  return session, [event for event in events if event[0] in ("video_frame_sent", "video_ack")]
+
+
+def test_keyframe_test_logs_frames_and_acks_only_for_h265(identity):
+  session, logged = logging_session(identity, CODEC_H265, True)
+  assert session.keyframe_test_active()
+  assert [name for name, _ in logged] == ["video_frame_sent", "video_ack"]
+  frame = logged[0][1]
+  assert frame["keyframe"] and frame["config_bytes"] > 0 and frame["timestamp_us"] == 1000
+  assert frame["nal_types"][-1] == 19
+  assert logged[1][1] == {"session": session.session_id, "count": 1, "pending": len(session.pending)}
+
+
+@pytest.mark.parametrize("codec,test_mode", [(CODEC_H265, False), (CODEC_H264_BP, True), (CODEC_H264_BP, False)])
+def test_without_keyframe_test_nothing_extra_is_logged(identity, codec, test_mode):
+  session, logged = logging_session(identity, codec, test_mode)
+  assert not session.keyframe_test_active() and logged == []
+
+
+def test_keyframe_test_logging_is_bounded(identity):
+  from openpilot.starpilot.system.starport import session as session_module
+  session, _ = logging_session(identity, CODEC_H265, True)
+  session.test_frames_logged = session_module.TEST_FRAMES_LOGGED
+  session.test_acks_logged = session_module.TEST_ACKS_LOGGED
+  events = []
+  session._log = lambda name, **values: events.append(name)
+  session.send_frame(au(35, 32, 33, 34, 19), 2000, keyframe=True)
+  from openpilot.starpilot.system.starport.session import AV_MEDIA_ACK, field
+  session.handle(1, AV_MEDIA_ACK, field(1, session.session_id) + field(2, 1))
+  assert "video_frame_sent" not in events and "video_ack" not in events
+
+
+def test_keyframe_test_is_off_unless_saved_as_true(tmp_path):
+  import json
+  from openpilot.starpilot.system.starport.identity import load_config
+  path = tmp_path / "config.json"
+  assert load_config(path)["keyframe_test"] is False
+  for saved, expected in (("true", False), (1, False), (True, True)):
+    path.write_text(json.dumps({"keyframe_test": saved}))
+    assert load_config(path)["keyframe_test"] is expected
+
+
+def test_tall_hevc_picks_the_1080x1920_mode_only_when_switched_on():
+  assert (choose_video_mode(H265_ONLY, True).width, choose_video_mode(H265_ONLY, True).height) == (1920, 1080)
+  mode = choose_video_mode(H265_ONLY, True, True)
+  assert (mode.codec, mode.config_index, mode.width, mode.height, mode.margin_height) == (CODEC_H265, 1, 1080, 1920, 811)
+
+
+@pytest.mark.parametrize("offer", H264_OFFERS + [channels(config(7, 3, 0, 811), config(2, 3, 0, 240))])
+def test_tall_hevc_never_changes_an_h264_car(offer):
+  assert choose_video_mode(offer, True, True) == choose_video_mode(offer)

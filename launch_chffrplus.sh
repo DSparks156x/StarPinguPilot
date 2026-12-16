@@ -4,6 +4,18 @@ DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null && pwd )"
 
 source "$DIR/launch_env.sh"
 
+if [ -f "$DIR/scripts/branch-migration.json" ]; then
+  python3 "$DIR/scripts/branch_migration.py" --repo "$DIR" || echo "Branch migration deferred; keeping installed software."
+fi
+
+function run_agnos_updater {
+  if python3 -c "import openpilot.system.ui.updater"; then
+    python3 -m openpilot.system.ui.updater "$@"
+  else
+    "$DIR/openpilot/common/hardware/comma/updater" "$@"
+  fi
+}
+
 function agnos_init {
   if [ "${AGNOS_UPDATE_POLICY:-auto}" = "retain" ] && [ "$(< /VERSION)" != "$AGNOS_VERSION" ]; then
     echo "This StarPilot build retains AGNOS $AGNOS_VERSION; installed OS does not match. No OS update was attempted."
@@ -17,10 +29,23 @@ function agnos_init {
   # set success flag for current boot slot
   sudo abctl --set_success
 
+  # Some images ship an empty, root-owned model directory. Leave existing data untouched.
+  if [ -d /data/models ] && [ ! -L /data/models ] && [ ! -w /data/models ] &&
+     [ ! -e /data/models/v26 ] && [ ! -L /data/models/v26 ] && [ "$(stat -c %u /data/models)" = 0 ]; then
+    sudo -n install -d -m 0755 -o comma -g comma /data/models/v26
+  fi
+
   # TODO: do this without udev in AGNOS
   # udev does this, but sometimes we startup faster
   sudo chgrp gpu /dev/adsprpc-smd /dev/ion /dev/kgsl-3d0
   sudo chmod 660 /dev/adsprpc-smd /dev/ion /dev/kgsl-3d0
+
+  local sound_node
+  for sound_node in /dev/snd/*C*; do
+    [ -c "$sound_node" ] || continue
+    sudo chgrp audio "$sound_node"
+    sudo chmod 660 "$sound_node"
+  done
 
   # Check if AGNOS update is required
   if [ "$(< /VERSION)" != "$AGNOS_VERSION" ]; then
@@ -30,7 +55,7 @@ function agnos_init {
       sudo reboot
     fi
     while true; do
-      "$DIR/openpilot/common/hardware/comma/updater" "$AGNOS_PY" "$MANIFEST"
+      run_agnos_updater "$AGNOS_PY" "$MANIFEST"
     done
   fi
 
@@ -57,6 +82,42 @@ EOF
   fi
 }
 
+function update_is_ready {
+  [ -f "$1" ] && [ ! -L "$1" ]
+}
+
+# A validated legacy return records the OS it was staged against. Check it on
+# every boot before swapping trees, including manual reboots.
+# Keep this in sync with TRUSTED_LEGACY_RELEASES in updated.py.
+TRUSTED_LEGACY_STARPILOT_COMMIT="c2e5e469ee8fefc3cffb514dc2e1a1fb82a421d6"
+TRUSTED_LEGACY_STABLE_MIGRATION="0b2061df8d2a931feaf34943e3460510d160f99e"
+
+function trusted_legacy_commit {
+  [ "$1" = "$TRUSTED_LEGACY_STARPILOT_COMMIT" ] || [ "$1" = "$TRUSTED_LEGACY_STABLE_MIGRATION" ]
+}
+
+function staged_os_is_compatible {
+  local staged="$1" marker="$1/.git/starpilot-retain-agnos" commit
+  commit="$(git -C "$staged" rev-parse --verify 'HEAD^{commit}')" || return 1
+  if trusted_legacy_commit "$commit"; then
+    [ -f "$marker" ] && [ -s "$marker" ] && [ ! -L "$marker" ] && [ -r /VERSION ] && [ "$(cat "$marker")" = "$(< /VERSION)" ]
+  else
+    [ ! -e "$marker" ] && [ ! -L "$marker" ]
+  fi
+}
+
+function reset_update_os_environment {
+  unset AGNOS_VERSION AGNOS_ACCEPTED_VERSIONS
+}
+
+function maybe_activate_legacy_agnos {
+  local repo="$1" verifier="$2" manifest="$3" commit
+  commit="$(git -C "$repo" rev-parse --verify 'HEAD^{commit}')" || return 1
+  if ! trusted_legacy_commit "$commit" && [ ! -L "$manifest" ]; then
+    "$verifier" --verify "$manifest" && sudo reboot
+  fi
+}
+
 function launch {
   # Remove orphaned git lock if it exists on boot
   [ -f "$DIR/.git/index.lock" ] && rm -f "$DIR/.git/index.lock"
@@ -75,8 +136,10 @@ function launch {
     if [ $? -eq 0 ]; then
       echo "${DIR} has been modified, skipping overlay update installation"
     else
-      if [ -f "${STAGING_ROOT}/finalized/.overlay_consistent" ]; then
-        if [ ! -d /data/safe_staging/old_openpilot ]; then
+      if update_is_ready "${STAGING_ROOT}/finalized/.overlay_consistent"; then
+        if ! staged_os_is_compatible "${STAGING_ROOT}/finalized"; then
+          echo "Staged update requires a different or unverified AGNOS version; skipping installation."
+        elif [ ! -d /data/safe_staging/old_openpilot ]; then
           echo "Valid overlay update found, installing"
           LAUNCHER_LOCATION="${BASH_SOURCE[0]}"
 
@@ -84,10 +147,10 @@ function launch {
           mv "${STAGING_ROOT}/finalized" "$DIR"
           cd "$DIR"
           # releases before the openpilot/ move can't swap AGNOS on newer AGNOS, use ours
-          [ ! -L system/hardware/tici/agnos.json ] && /data/safe_staging/old_openpilot/openpilot/common/hardware/comma/agnos.py --verify system/hardware/tici/agnos.json && sudo reboot
+          maybe_activate_legacy_agnos "$DIR" /data/safe_staging/old_openpilot/openpilot/common/hardware/comma/agnos.py system/hardware/tici/agnos.json
 
           echo "Restarting launch script ${LAUNCHER_LOCATION}"
-          unset AGNOS_VERSION
+          reset_update_os_environment
           exec "${LAUNCHER_LOCATION}"
         else
           echo "openpilot backup found, not updating"

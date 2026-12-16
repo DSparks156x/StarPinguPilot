@@ -1,24 +1,77 @@
 """Send StarPort Logs: the Discord upload, its per-device thread cache, the background job and its routes."""
 
 import http.client
+import io
 import json
 import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 from openpilot.starpilot.galaxy import starport_send
+from openpilot.starpilot.system.starport import bluetooth_state
 from openpilot.starpilot.galaxy.access import GalaxyAccessOwner
 from openpilot.starpilot.galaxy.server import make_server
 from openpilot.starpilot.galaxy.starport_send import (DISCORD_FILE_LIMIT, MESSAGE_LIMIT, SendBusy, SendRejected, StarPortLogSender,
-                                                      clean_message, send, thread_title)
+                                                      clean_discord, clean_message, send, thread_title)
 
 URL = "https://discord.example/api/webhooks/1/token"
 SUMMARY = {"device_id": "0123456789abcdef", "car_fingerprint": "HONDA_CIVIC_2022", "head_unit": "Honda Display Audio",
            "branch": "Dom", "commit": "abcdef1234567890"}
+
+
+class WithSummaryTest(unittest.TestCase):
+  def test_adds_summary_to_bundle(self):
+    source = io.BytesIO()
+    with zipfile.ZipFile(source, "w") as archive:
+      archive.writestr("REPORT.txt", "report")
+    seen = []
+
+    def bundle(**kwargs):
+      seen.append(kwargs)
+      return "logs.zip", source.getvalue()
+    name, data = starport_send.with_summary(bundle, lambda: {**SUMMARY, "setup": "adapter", "repo": "starpilothq/openpilot",
+                                                                          "current_setup": "wireless / builtin", "paired": "no"})(system_snapshot=False)
+    self.assertEqual((name, seen), ("logs.zip", [{"system_snapshot": False}]))
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+      self.assertEqual(archive.read("REPORT.txt"), b"report")
+      text = archive.read("SUMMARY.txt").decode()
+    for line in ("Car: HONDA_CIVIC_2022", "Head unit: Honda Display Audio", "Current setup: wireless / builtin", "Paired: no",
+                 "Last session: unknown · adapter", "Branch Dom @ abcdef1234"):
+      self.assertIn(line, text)
+
+
+
+class SetupLinesTest(unittest.TestCase):
+  CAR = "C4:B7:57:6E:AC:E2"
+
+  def test_paired_line_for_each_case(self):
+    found = {"/org/bluez/hci0/dev_1": {"org.bluez.Device1": {"Address": self.CAR, "Paired": True, "Bonded": False}}}
+    with mock.patch.object(bluetooth_state, "objects", return_value=found):
+      self.assertTrue(starport_send._paired({"connection": "wireless", "car_type": "builtin"}).startswith("no - pair the car"))
+      self.assertTrue(starport_send._paired({"connection": "wireless", "car_type": "adapter", "receiver_address": "AA:AA:AA:AA:AA:AA"})
+                      .startswith("no - the chosen adapter is no longer paired"))
+      self.assertEqual(starport_send._paired({"connection": "wireless", "receiver_address": self.CAR}), "yes (car) · bonded no · connected no")
+    self.assertEqual(starport_send._paired({"connection": "wired"}), "not needed for wired")
+
+  def test_current_setup(self):
+    self.assertEqual(starport_send._current_setup({"connection": "wireless", "car_type": "", "car_profile_override": "kia"}),
+                     "wireless / auto / profile kia")
+    self.assertEqual(starport_send._current_setup({"connection": "wired", "car_type": "builtin"}), "wired")
+
+  def test_last_session(self):
+    with tempfile.TemporaryDirectory() as directory:
+      logs = Path(directory)
+      self.assertEqual(starport_send._last_session(logs), "none yet")
+      (logs / "session-000001-20261209-231433.jsonl").write_text(
+        json.dumps({"event": "session_start", "t": "2026-12-09T23:14:33+00:00", "setup": {"type": "usb"}}) + "\n")
+      self.assertEqual(starport_send._last_session(logs), "2026-12-09 23:14")
+      (logs / "session-000002-20261210-010000.jsonl").write_text("not json\n")
+      self.assertEqual(starport_send._last_session(logs), "date unknown")
 
 
 class Response:
@@ -60,7 +113,7 @@ class SendTest(unittest.TestCase):
     self.assertEqual(call["payload"]["allowed_mentions"], {"parse": []})
     self.assertIn("Note: Dropped at the light", call["payload"]["content"])
     self.assertIn("Head unit: Honda Display Audio", call["payload"]["content"])
-    self.assertIn("Setup: unknown", call["payload"]["content"])  # no session log recorded a setup in this fixture
+    self.assertIn("Last session: unknown · setup unknown", call["payload"]["content"])  # no session log recorded a setup in this fixture
     self.assertIn("Handshake: unknown", call["payload"]["content"])
     self.assertNotIn(SUMMARY["device_id"], call["payload"]["content"])
     self.assertEqual(query(call), {"wait": "true"})
@@ -97,7 +150,7 @@ class SendTest(unittest.TestCase):
     self.assertEqual(MESSAGE_LIMIT, 60)
     self.assertEqual(clean_message("  car\nwent black  "), "car went black")
     self.assertEqual(clean_message("x" * 60), "x" * 60)
-    for bad in ("x" * 61, None, 5):
+    for bad in ("x" * 61, "", "  \n ", None, 5):
       with self.assertRaises(SendRejected):
         clean_message(bad)
 
@@ -119,33 +172,49 @@ class SenderJobTest(unittest.TestCase):
 
   def test_sends_in_the_background_and_drops_the_snapshot_when_too_big(self):
     bundles, sent = [], []
+    sending, release = threading.Event(), threading.Event()
 
     def bundle(system_snapshot=True):
       bundles.append(system_snapshot)
       return "logs.zip", b"x" * (DISCORD_FILE_LIMIT + 1 if system_snapshot else 10)
 
-    job = StarPortLogSender(bundle, sender=lambda *args: sent.append(args), summary=lambda: SUMMARY, url=lambda: URL)
-    self.assertEqual(job.start("hello")["state"], "sending")
+    def sender(*args, **kwargs):
+      sending.set()
+      if not release.wait(2):
+        raise TimeoutError("The test did not release the send")
+      sent.append((args, kwargs))
+
+    job = StarPortLogSender(bundle, sender=sender, summary=lambda: SUMMARY, url=lambda: URL, official=lambda: True)
+    try:
+      self.assertEqual(job.start("hello")["state"], "sending")
+      self.assertTrue(sending.wait(2))
+      self.assertEqual(job.status()["state"], "sending")
+      self.assertEqual(sent, [])
+    finally:
+      release.set()
+      if job._thread is not None:
+        job._thread.join(2)
+        self.assertFalse(job._thread.is_alive())
     status = self.wait(job)
     self.assertEqual(status["state"], "sent")
     self.assertIn("snapshot was left out", status["message"])
     self.assertEqual(bundles, [True, False])
-    self.assertEqual(sent[0][2], "hello")
+    self.assertEqual(sent, [((b"x" * 10, "logs.zip", "hello", SUMMARY), {"discord": ""})])
 
   def test_one_send_at_a_time_and_failures_are_reported(self):
     release = threading.Event()
 
-    def sender(*_):
+    def sender(*_, **__):
       release.wait(2)
       raise SendRejected("Discord refused the logs (HTTP 500).")
 
-    job = StarPortLogSender(lambda **_: ("logs.zip", b"zip"), sender=sender, summary=lambda: SUMMARY, url=lambda: URL)
-    job.start("")
+    job = StarPortLogSender(lambda **_: ("logs.zip", b"zip"), sender=sender, summary=lambda: SUMMARY, url=lambda: URL, official=lambda: True)
+    job.start("first")
     with self.assertRaises(SendBusy):
       job.start("again")
     release.set()
     self.assertEqual(self.wait(job), {"state": "failed", "message": "Discord refused the logs (HTTP 500).", "available": True,
-                                      "messageLimit": 60})
+                                      "fork": False, "messageLimit": 60})
 
 
 class SendHTTPTest(unittest.TestCase):
@@ -202,13 +271,72 @@ class SendHTTPTest(unittest.TestCase):
 
     status, body, _ = self.post({"message": "Black screen after unlock"}, cookie)
     self.assertEqual((status, json.loads(body)["state"]), (202, "sending"))
-    self.job.start.assert_called_once_with("Black screen after unlock")
+    self.job.start.assert_called_once_with("Black screen after unlock", "")
+    self.assertEqual(self.post({"message": "hi", "discord": "starfan_42"}, cookie)[0], 202)
+    self.job.start.assert_called_with("hi", "starfan_42")
 
     self.assertEqual(self.post({"message": "hi", "extra": 1}, cookie)[0], 400)
     self.job.start.side_effect = SendRejected("Keep the message to 60 characters.")
     self.assertEqual(self.post({"message": "x" * 61}, cookie)[0], 400)
     self.job.start.side_effect = SendBusy("StarPort logs are already being sent.")
     self.assertEqual(self.post({"message": "hi"}, cookie)[0], 409)
+
+
+
+class DiscordFollowUpTest(unittest.TestCase):
+  def test_a_handle_is_optional_and_checked(self):
+    self.assertEqual(clean_discord(""), "")
+    self.assertEqual(clean_discord("  @star.fan_42 "), "star.fan_42")
+    self.assertEqual(clean_discord("OldName#1234"), "OldName#1234")
+    for bad in ("x", "has space", "<@123>", "a" * 33, 5):
+      with self.assertRaises(SendRejected):
+        clean_discord(bad)
+
+  def test_the_post_shows_the_handle_in_code_and_never_pings(self):
+    with tempfile.TemporaryDirectory() as directory:
+      post = Poster(Response())
+      send(b"zip", "logs.zip", "Black screen", SUMMARY, url=URL, post=post, thread_dir=Path(directory), discord="star.fan_42")
+      payload = post.calls[0]["payload"]
+      self.assertIn("Follow-up: Discord `star.fan_42`", payload["content"])
+      self.assertEqual(payload["allowed_mentions"], {"parse": []})
+      post = Poster(Response())
+      send(b"zip", "logs.zip", "", SUMMARY, url=URL, post=post, thread_dir=Path(directory))
+      self.assertIn("Follow-up: not requested", post.calls[0]["payload"]["content"])
+
+  def test_a_bad_handle_is_refused_before_anything_is_sent(self):
+    job = StarPortLogSender(lambda **_: ("logs.zip", b"zip"), sender=mock.Mock(), summary=lambda: SUMMARY, url=lambda: URL, official=lambda: True)
+    with self.assertRaises(SendRejected):
+      job.start("hi", "not a handle")
+    self.assertIsNone(job._thread)
+
+  def test_a_failed_fork_check_is_raised_and_retried(self):
+    official = mock.Mock(side_effect=[OSError("no metadata"), True])
+    job = StarPortLogSender(lambda **_: ("logs.zip", b"zip"), sender=mock.Mock(), summary=lambda: SUMMARY, url=lambda: URL, official=official)
+    with self.assertRaises(OSError):
+      job.status()
+    self.assertFalse(job.status()["fork"])
+
+  def test_custom_forks_are_flagged_but_can_still_send(self):
+    from openpilot.starpilot.system.starport.bugsink_transport import is_official_repo, repo_name
+    for origin, repo in (("https://github.com/StarPilotHQ/StarPilot.git", "StarPilotHQ/StarPilot"),
+                         ("git@github.com:starpilothq/starpilot", "starpilothq/starpilot"),
+                         ("https://user:token@github.com/dirwin31/openpilot.git", "dirwin31/openpilot"),
+                         ("https://evil.com/github.com/StarPilotHQ/StarPilot", "other"), ("", "unknown"), (None, "unknown")):
+      self.assertEqual(repo_name(origin), repo, origin)
+    self.assertTrue(is_official_repo("StarPilotHQ/StarPilot"))
+    self.assertTrue(is_official_repo("starpilothq/openpilot"))
+    self.assertFalse(is_official_repo("dirwin31/openpilot"))
+
+    sender = mock.Mock(return_value=None)
+    job = StarPortLogSender(lambda **_: ("logs.zip", b"zip"), sender=sender, summary=lambda: SUMMARY, url=lambda: URL,
+                            official=lambda: False)
+    self.assertEqual(job.status()["fork"], True)
+    self.assertEqual(job.status()["available"], True)
+    job.start("hi")
+    assert job._thread is not None
+    job._thread.join(2)
+    self.assertEqual(job.status()["state"], "sent")
+    sender.assert_called_once()
 
 
 if __name__ == "__main__":

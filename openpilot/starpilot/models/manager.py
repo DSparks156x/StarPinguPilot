@@ -21,25 +21,41 @@ import uuid
 from collections.abc import Callable
 from urllib.request import urlopen
 
+from openpilot.starpilot.models.chronos_plan import CHRONOS_FORMAT, CHRONOS_RELEASES, ROAD_CONTEXT_FORMAT, WARP_PART_SIZES
 from openpilot.starpilot.models.catalog import (
   ARTIFACT_ABI, BUNDLED_CURRENT, BY_ID, CATALOG_PATH, COMPILER_REVISION, DEFAULT_SMALL, DEFAULT_SMALL_SHA256,
-  DEFAULT_SMALL_SIZE, GENERATION, model_entries,
+  DEFAULT_SMALL_SIZE, GENERATION, MANIFEST_VERSION, RETIRED_CRUMBLY_SHA256, _document_identity, model_entries,
 )
 
 RESOURCE_URL = "https://huggingface.co/buckets/StarPilot-Driving/StarPilot-Resources/resolve"
-ROOT = Path("/data/models") / GENERATION
+from openpilot.common.hardware import PC
+from openpilot.starpilot.storage import starpilot_storage_root
+
+_HOST_MODELS = os.environ.get("STARPILOT_MODEL_DIR", "") if PC else ""
+ROOT = (Path(_HOST_MODELS) if _HOST_MODELS else starpilot_storage_root() / "models" if PC else Path("/data/models")) / GENERATION
 MAX_MANIFEST = 2 * 1024 * 1024
 MAX_ARTIFACT = 2 * 1024 * 1024 * 1024
 MODEL_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\Z")
 SUPPORTED_VERSIONS = {f"v{version}" for version in range(8, 17)}
 SHA = re.compile(r"[0-9a-f]{64}\Z")
+# The catalog only refreshes from a Models view, so a cache written by the previous build must keep loading offline after an update.
+CACHED_MANIFEST_VERSIONS = (MANIFEST_VERSION - 2, MANIFEST_VERSION - 1, MANIFEST_VERSION)
 SHIPPED_MODELS = Path(__file__).resolve().parents[2] / "selfdrive/modeld/models"
+DOM_CATALOG_PATH = Path(__file__).with_name("catalog-dom-v25.json")
+DOM_CATALOG_SHA256 = "363dd6d29182186bdaf6a32f0cd6f0bbf7d7720ee77cfd1538e3b82b874d2821"
 MODEL_RUNNER_REVISION = 2
 RUNTIME_ARTIFACT_KEYS = {"min_runner_revision", "artifact_format", "artifact_sha256", "artifact_size",
                          "artifact_chunk_count", "conversion_provenance", "validation"}
 
 
+FAILURE_SHOWN_SECONDS = 600
+
+
 class ModelError(ValueError):
+  pass
+
+
+class ModelDownloadOffroadError(ModelError):
   pass
 
 
@@ -75,10 +91,12 @@ def state_lock(root: Path):
     yield
 
 
-def validate_manifest(data: object) -> dict[str, dict]:
+def validate_manifest(data: object, *, online: bool = False) -> dict[str, dict]:
   if (not isinstance(data, dict) or data.get("generation") != GENERATION or data.get("compiler_revision") != COMPILER_REVISION or
-      data.get("artifact_abi") != ARTIFACT_ABI or not isinstance(data.get("models"), list)):
+      data.get("artifact_abi") != ARTIFACT_ABI or not isinstance(data.get("models"), list) or
+      data.get("manifest_version") not in ((MANIFEST_VERSION,) if online else (None, *CACHED_MANIFEST_VERSIONS))):
     raise ModelError("The model catalog targets a different runtime")
+  chronos_versions = (MANIFEST_VERSION,) if online else CACHED_MANIFEST_VERSIONS
   rows = {}
   for entry in data["models"]:
     if not isinstance(entry, dict):
@@ -126,9 +144,20 @@ def validate_manifest(data: object) -> dict[str, dict]:
       if "artifact_sha256" not in artifact:
         continue
       size, chunks = artifact.get("artifact_size"), artifact.get("artifact_chunk_count")
+      release = CHRONOS_RELEASES.get(model_id)
+      chronos = (release is not None and data.get("manifest_version") in chronos_versions and
+                 artifact is entry and not variants and not runtime_artifacts and
+                 entry.get("version") == "v16" and not entry.get("uses_external_gpu") and
+                 not entry.get("model_lab_eligible") and artifact["artifact_sha256"] == release.sha256 and
+                 size == release.size and chunks == release.chunk_count and artifact.get("artifact_format") == CHRONOS_FORMAT)
+      road_context = (release is None and known is None and artifact is entry and not variants and not runtime_artifacts and
+                      data.get("manifest_version") in range(29, MANIFEST_VERSION + 1) and entry["version"] == "v16" and
+                      not entry.get("uses_external_gpu") and not entry.get("model_lab_eligible") and
+                      artifact.get("artifact_format") == ROAD_CONTEXT_FORMAT and type(size) is int and
+                      sum(WARP_PART_SIZES) < size <= sum(WARP_PART_SIZES) + 512 * 1024**2)
       if (not isinstance(artifact["artifact_sha256"], str) or not SHA.fullmatch(artifact["artifact_sha256"]) or
           type(size) is not int or not 0 < size <= MAX_ARTIFACT or type(chunks) is not int or not 0 <= chunks <= 99 or
-          artifact.get("artifact_format") != ARTIFACT_ABI):
+          (not (chronos or road_context) and (release is not None or artifact.get("artifact_format") != ARTIFACT_ABI))):
         raise ModelError("Invalid compiled artifact metadata")
     row = dict(entry)
     compatible = [artifact for artifact in runtime_artifacts if artifact["min_runner_revision"] <= MODEL_RUNNER_REVISION]
@@ -141,12 +170,58 @@ def validate_manifest(data: object) -> dict[str, dict]:
   return rows
 
 
+def dom_laboratory_catalog() -> dict[str, dict]:
+  # This is the authenticated original Dom publication, not a rebuilt v26 bank.
+  if DOM_CATALOG_PATH.is_symlink() or not DOM_CATALOG_PATH.is_file():
+    raise ModelError('Missing original Dom laboratory catalog')
+  raw = DOM_CATALOG_PATH.read_bytes()
+  if len(raw) > MAX_MANIFEST or hashlib.sha256(raw).hexdigest() != DOM_CATALOG_SHA256:
+    raise ModelError('Original Dom laboratory catalog changed')
+  document = json.loads(raw)
+  if not isinstance(document, dict) or not isinstance(document.get('models'), list):
+    raise ModelError('Invalid original Dom catalog')
+  rows = {}
+  seen = set()
+  for row in document['models']:
+    if not isinstance(row, dict):
+      raise ModelError('Invalid original Dom row')
+    mid = row.get('id')
+    if not isinstance(mid, str) or not MODEL_ID.fullmatch(mid) or mid in seen:
+      raise ModelError('Duplicate or invalid original Dom identity')
+    seen.add(mid)
+    artifact = row.get('accelerator_artifacts', {}).get('chestnut')
+    if artifact is None:
+      continue
+    known = BY_ID.get(mid)
+    if (known is None or known.uses_external_gpu or row.get('model_size') != 'small' or
+        row.get('model_lab_eligible') is not True or row.get('version') != known.version or
+        not isinstance(artifact, dict) or artifact.get('execution_device') != 'AMD' or
+        artifact.get('artifact_format') != 'tinygrad_single_v1' or
+        artifact.get('artifact_filename') != f'{mid}_driving_chestnut_tinygrad.pkl' or
+        'compiler_revision' in artifact or not isinstance(artifact.get('artifact_sha256'), str) or
+        not SHA.fullmatch(artifact['artifact_sha256']) or type(artifact.get('artifact_size')) is not int or
+        not 0 < artifact['artifact_size'] <= MAX_ARTIFACT or type(artifact.get('artifact_chunk_count')) is not int or
+        not 0 <= artifact['artifact_chunk_count'] <= 99):
+      raise ModelError('Invalid original Dom AMD Small artifact')
+    rows[mid] = {**artifact, 'artifact_format': 'dom_v25_protocol5', 'source_format': 'tinygrad_single_v1',
+                 'source_compiler_revision': None, 'target_runtime_revision': COMPILER_REVISION,
+                 'source_manifest_sha256': DOM_CATALOG_SHA256, '_generation': 'v25',
+                 '_runtime_family': 'legacy9d', '_source_contract': 'dom_v25_protocol5'}
+  return rows
+
+
+
 def catalog(root: Path = ROOT) -> dict[str, dict]:
   base = validate_manifest(read_json(CATALOG_PATH))
   try:
     base.update(validate_manifest(read_json(root / "catalog.json")))
   except (OSError, ValueError, TypeError):
     pass
+  base[DEFAULT_SMALL]["name"] = BY_ID[DEFAULT_SMALL].name
+  for mid, artifact in dom_laboratory_catalog().items():
+    if mid in base and 'amd' not in base[mid].get('accelerator_artifacts', {}):
+      base[mid] = {**base[mid], 'model_lab_eligible': True,
+                   'accelerator_artifacts': {**base[mid].get('accelerator_artifacts', {}), 'amd': artifact}}
   return base
 
 
@@ -179,6 +254,10 @@ def artifact_path(model_id: str, root: Path = ROOT, variant: str = "standard") -
     raise ModelError("Unknown downloadable model")
   if variant not in ("standard", "amd") or (variant == "amd" and entries[model_id].uses_external_gpu):
     raise ModelError("Unknown model artifact variant")
+  if variant == 'amd':
+    artifact = artifact_entry(model_id, catalog(root), variant)
+    if artifact.get('_source_contract') == 'dom_v25_protocol5':
+      return root / 'dom-v25' / model_id / artifact['artifact_filename']
   suffix = "amd_" if variant == "amd" else ""
   return root / model_id / f"{model_id}_driving_{suffix}tinygrad.pkl"
 
@@ -276,7 +355,10 @@ def resolve_runtime(chestnut_available: bool, *, root: Path = ROOT, randomize: b
   prefs = randomize_next_start(chestnut_available, root=root) if randomize else preferences(root)
   entries = catalog(root)
   small, big = prefs["small"], prefs["big"]
-  small_path = verified_artifact(small, entries, root)
+  # An older cached catalog and download must not take precedence over the
+  # bundled rebuild of the same Crumbly model.
+  retired_crumbly = small == DEFAULT_SMALL and entries[small].get("artifact_sha256") in RETIRED_CRUMBLY_SHA256
+  small_path = None if retired_crumbly else verified_artifact(small, entries, root)
   shipped = small == DEFAULT_SMALL and small_path is None
   if shipped:
     small_path = shipped_default()
@@ -285,7 +367,7 @@ def resolve_runtime(chestnut_available: bool, *, root: Path = ROOT, randomize: b
     shipped = True
     small_path = shipped_default()
   if small_path is None:
-    raise ModelError("Shipped RDFv4 is missing or corrupt; reinstall the validated model package")
+    raise ModelError("Shipped Scarab is missing or corrupt; reinstall the validated model package")
   big_path = verified_artifact(big, entries, root) if big not in ("", BUNDLED_CURRENT) and chestnut_available else None
   allow_big = chestnut_available and big_path is not None
   return RuntimeSelection(small, small_path, entries[small]["version"], big, big_path,
@@ -296,12 +378,14 @@ def resolve_runtime(chestnut_available: bool, *, root: Path = ROOT, randomize: b
 
 class ModelManager:
   def __init__(self, *, root: Path = ROOT, parked: Callable[[], bool] | None = None,
-               gpu_present: Callable[[], bool] | None = None, opener=urlopen, jetlink=None, refresh_catalog: bool = False):
+               download_allowed: Callable[[], bool] | None = None, gpu_present: Callable[[], bool] | None = None,
+               opener=urlopen, jetlink=None, refresh_catalog: bool = False):
     self.root, self.opener = root, opener
     self.refresh_catalog = refresh_catalog
     self.last_refresh_attempt: float | None = None
     self.jetlink = jetlink
     self.parked = parked or (lambda: False)
+    self.download_allowed = download_allowed
     if gpu_present is None:
       from openpilot.selfdrive.modeld.helpers import chestnut_present
       gpu_present = chestnut_present
@@ -321,7 +405,7 @@ class ModelManager:
     self.verify_closed = False
 
   def _refresh_if_needed(self) -> None:
-    if not self.refresh_catalog or not self.parked():
+    if not self.refresh_catalog or not self._can_download():
       return
     now = time.monotonic()
     if self.last_refresh_attempt is not None and now - self.last_refresh_attempt < 300:
@@ -339,7 +423,7 @@ class ModelManager:
       job = read_json(self.root / ".download-job.json", 16384)
       if (job.get("schemaVersion") == 1 and isinstance(job.get("jobId"), str) and
           re.fullmatch(r"[0-9a-f]{32}", job["jobId"]) and job.get("state") in ("running", "completed", "failed", "interrupted") and
-          job.get("model") in ("", *catalog(self.root)) and isinstance(job.get("progress"), str) and
+          (job.get("model") == "" or job.get("model") in catalog(self.root)) and isinstance(job.get("progress"), str) and
           type(job.get("downloadAll")) is bool and type(job.get("cancelRequested")) is bool and
           job.get("variant", "standard") in ("standard", "amd")):
         return job
@@ -364,7 +448,7 @@ class ModelManager:
       return {**job, "downloading": busy,
               "refreshing": busy and job.get("state") == "running" and job.get("operation") == "refresh_manifest"}
 
-  def _publish_job(self, *, progress: str | None = None, model: str | None = None) -> None:
+  def _publish_job(self, *, progress: str | None = None, model: str | None = None, detail: dict | None = None) -> None:
     with state_lock(self.root):
       job = self._read_job()
       if job.get("jobId") != self.job_id or job.get("state") != "running":
@@ -375,6 +459,9 @@ class ModelManager:
       if model is not None:
         self.downloading = model
         job["model"] = model
+      if detail is not None:
+        previous = job.get("detail")
+        job["detail"] = {**(previous if isinstance(previous, dict) else {}), **detail}
       atomic_json(self.root / ".download-job.json", job)
 
   def _check_cancelled(self) -> None:
@@ -393,7 +480,13 @@ class ModelManager:
         try:
           job = self._read_job()
           if job.get("jobId") == self.job_id:
-            job.update(state="failed" if failed else "completed", progress=self.progress[:1000], model="", downloadAll=False)
+            previous = job.get("detail")
+            detail = previous if isinstance(previous, dict) else {}
+            if failed and self.progress != "Download cancelled" and job.get("operation") != "refresh_manifest":
+              detail = {**detail, "phase": "failed", "failed": True, "error": self.progress[:300], "rate": 0, "finishedAt": time.monotonic()}
+            else:
+              detail = {}
+            job.update(state="failed" if failed else "completed", progress=self.progress[:1000], model="", downloadAll=False, detail=detail)
             atomic_json(self.root / ".download-job.json", job)
         finally:
           lock.close()
@@ -519,11 +612,49 @@ class ModelManager:
       self.jetlink = JetlinkSettings()
     return self.jetlink
 
-  def snapshot(self) -> dict:
+  def _download_progress(self, job: dict) -> dict | None:
+    detail = job.get("detail")
+    if not isinstance(detail, dict):
+      return None
+
+    def whole(key: str) -> int:
+      value = detail.get(key)
+      return value if type(value) is int and value >= 0 else 0
+
+    rate = detail.get("rate")
+    rate = float(rate) if type(rate) in (int, float) and rate >= 0 else 0.0
+    if job["downloading"]:
+      phase = detail.get("phase") if detail.get("phase") in ("catalog", "downloading", "verifying", "installing") else "downloading"
+      model, error = job.get("model", ""), ""
+    elif (job.get("state") == "failed" and detail.get("failed") is True and
+          0 <= time.monotonic() - (detail.get("finishedAt") if type(detail.get("finishedAt")) in (int, float) else 0) < FAILURE_SHOWN_SECONDS):
+      phase, model, error = "failed", detail.get("model", ""), str(detail.get("error", ""))[:300]
+    else:
+      return None
+    return {"phase": phase, "model": model if model in catalog(self.root) else "", "received": whole("received"), "total": whole("total"),
+            "rate": rate, "index": whole("index"), "count": whole("count"), "error": error}
+
+  def prepare_snapshot(self) -> tuple[bool, bool]:
+    # Read live transport state on its owning thread. These flags are display-only.
     with self.lock:
       self._refresh_if_needed()
-      entries, prefs = catalog(self.root), preferences(self.root)
-      parked, gpu = self.parked(), self.gpu_present()
+      parked = self.parked()
+      return parked, parked or (self.download_allowed is not None and self.download_allowed())
+
+  def snapshot(self) -> dict:
+    with self.lock:
+      return self.read_snapshot(*self.prepare_snapshot())
+
+  def read_snapshot(self, parked: bool, downloads: bool) -> dict:
+    with self.lock:
+      from openpilot.starpilot.models.laboratory import configuration
+      # Reuse only the display metadata. Actions and artifact checks still read live state.
+      identities = MODEL_RUNNER_REVISION, tuple(_document_identity(path) for path in (CATALOG_PATH, self.root / "catalog.json", DOM_CATALOG_PATH))
+      if identities != getattr(self, "_display_identities", None):
+        self._display_entries = catalog(self.root)
+        self._display_identities = identities
+      entries, prefs = self._display_entries, preferences(self.root)
+      gpu = self.gpu_present()
       job = self._job_status()
       owner = self.jetlink_owner()
       jetlink = owner.snapshot()
@@ -538,6 +669,7 @@ class ModelManager:
         published = "artifact_sha256" in row
         models.append({"value": mid, "label": row["name"], "version": row["version"], "series": row.get("series", ""),
                        "released": row.get("released", ""), "communityFavorite": bool(row.get("community_favorite")),
+                       "upstreamMaster": row.get("op_master") is True,
                        "userFavorite": mid in prefs["userFavorites"], "blacklisted": mid in prefs["blacklistedModels"],
                        "installed": installed, "checking": checking,
                        "builtin": mid == DEFAULT_SMALL,
@@ -548,7 +680,7 @@ class ModelManager:
                        "Download required" if published else f"{GENERATION} download not published"})
       count = sum(bool(row["installed"]) for row in models)
       return {"schemaVersion": 1, "models": models, "activeSmallModel": prefs["small"], "activeBigModel": active_big,
-              "jetlinkBig": jetlink_big, "bigNoneLabel": big_none,
+              "jetlinkBig": jetlink_big, "bigNoneLabel": big_none, "laboratory": configuration(self.root),
               "currentModel": prefs["big"] if gpu and prefs["big"] else prefs["small"], "userFavorites": prefs["userFavorites"],
               "sortMode": prefs["sortMode"], "randomizer": prefs["randomizer"], "blacklistedModels": prefs["blacklistedModels"],
               "summary": {"total": len(models), "installed": count, "missing": len(models)-count},
@@ -556,13 +688,22 @@ class ModelManager:
               "downloadVariant": job.get("variant", "standard"),
               "modelToDownload": job.get("model", ""), "downloadAll": job.get("downloadAll", False),
               "downloading": job["downloading"], "refreshing": job["refreshing"], "progress": job.get("progress", ""),
+              "downloadProgress": self._download_progress(job),
               "isOnroad": not parked, "gpuAvailable": gpu, "jetlink": jetlink,
-              "capabilities": {"select": parked, "download": parked, "downloadAll": parked, "cancel": True,
-                               "jetlink": parked, "refresh": parked, "favorites": True, "delete": parked, "randomizer": parked, "exclusions": parked}}
+              "capabilities": {"configureLaboratory": not job["downloading"], "select": True, "download": downloads,
+                               "downloadAll": downloads, "cancel": True,
+                               "jetlink": parked, "refresh": downloads, "favorites": True, "delete": parked, "randomizer": True, "exclusions": True}}
 
   def _require_parked(self) -> None:
     if not self.parked():
       raise ModelError("Turn the vehicle off before changing driving models")
+
+  def _can_download(self) -> bool:
+    return (self.download_allowed or self.parked)()
+
+  def _require_download_allowed(self) -> None:
+    if not self._can_download():
+      raise ModelDownloadOffroadError("Model downloads require confirmed offroad status")
 
   def action(self, action: str, payload: dict) -> dict:
     if not isinstance(payload, dict):
@@ -595,28 +736,26 @@ class ModelManager:
           if (not isinstance(values, list) or len(values) > len(model_entries(self.root)) or
               any(not isinstance(x, str) or x not in model_entries(self.root) for x in values)):
             raise ModelError("Unknown model preference")
-        changes_selection = bool(set(payload) & {"randomizer", "blacklistedModels"})
         if "randomizer" in payload and type(payload["randomizer"]) is not bool:
           raise ModelError("Invalid randomizer preference")
-        if changes_selection:
-          self._require_parked()
         if "sortMode" in payload and payload["sortMode"] not in ("name", "date", "date_oldest", "community", "series", "favorites", "released"):
           raise ModelError("Invalid sort mode")
         with state_lock(self.root):
-          if changes_selection:
-            self._require_parked()
           saved = preferences(self.root)
           saved.update(payload)
           atomic_json(self.root / "preferences.json", saved)
-        return {"message": "Model preferences saved"}
-      self._require_parked()
+        return {**self.snapshot(), "message": "Model preferences saved"}
       if action in ("download", "download_all", "refresh_manifest"):
+        self._require_download_allowed()
         if self.worker is not None and self.worker.is_alive():
           raise ModelError("A model download is already running")
         if action == "download" and (set(payload) - {"model", "allowGpuWithoutGpu", "variant"} or
                                      not isinstance(payload.get("model"), str) or payload["model"] not in catalog(self.root)):
           raise ModelError("Unknown model download")
-        if action != "download" and set(payload) - {"allowGpuWithoutGpu"}:
+        if action == "download_all" and (set(payload) - {"allowGpuWithoutGpu", "smallOnly"} or
+                                         "smallOnly" in payload and type(payload["smallOnly"]) is not bool):
+          raise ModelError("Invalid bulk download request")
+        if action == "refresh_manifest" and set(payload) - {"allowGpuWithoutGpu"}:
           raise ModelError("Invalid download request")
         if "allowGpuWithoutGpu" in payload and type(payload["allowGpuWithoutGpu"]) is not bool:
           raise ModelError("Invalid GPU download preference")
@@ -629,7 +768,7 @@ class ModelManager:
             not self.gpu_present() and not payload.get("allowGpuWithoutGpu")):
           raise ModelError("Connect Chestnut or choose to download for later")
         with state_lock(self.root):
-          self._require_parked()
+          self._require_download_allowed()
           lock = (self.root / ".download.lock").open("a")
           try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -661,6 +800,8 @@ class ModelManager:
           self._finish_job(lock, True)
           raise
         return {"message": message}
+      if action != "active":
+        self._require_parked()
       if action == "active":
         job = self._job_status()
         if job["downloading"] and not job["refreshing"]:
@@ -682,7 +823,8 @@ class ModelManager:
           elif not self._installed(mid, entries):
             raise ModelError("Download and verify this model first")
         with state_lock(self.root):
-          self._require_parked()
+          if jetlink:
+            self._require_parked()
           saved = preferences(self.root)
           if saved["randomizer"]:
             raise ModelError("Turn Model Randomizer off before choosing a model")
@@ -696,7 +838,7 @@ class ModelManager:
             return {"message": "Model selected for Jetlink"}
           saved[profile] = mid
           atomic_json(self.root / "preferences.json", saved)
-        return {"message": "Model selected for the next drive"}
+        return {**self.snapshot(), "message": "Model selected for the next drive"}
       if action == "delete":
         if set(payload) != {"model"}:
           raise ModelError("Invalid delete request")
@@ -715,31 +857,47 @@ class ModelManager:
       raise ModelError("Unknown model action")
 
   def _refresh(self) -> None:
-    url = f"{RESOURCE_URL}/manifests/model_names_{GENERATION}.json"
+    url = f"{RESOURCE_URL}/manifests/model_names_v{MANIFEST_VERSION}.json"
     with self.opener(url, timeout=30) as response:
       raw = response.read(MAX_MANIFEST + 1)
     if len(raw) > MAX_MANIFEST:
       raise ModelError("Model catalog is too large")
     data = json.loads(raw)
-    validate_manifest(data)
-    atomic_json(self.root / "catalog.json", data)
+    validate_manifest(data, online=True)
+    path = self.root / "catalog.json"
+    # Replacing an identical file invalidates catalog and model-name caches in every process.
+    try:
+      if path.is_file() and not path.is_symlink() and path.stat().st_size <= MAX_MANIFEST and path.read_bytes() == json.dumps(
+          data, ensure_ascii=False, allow_nan=False, sort_keys=True).encode():
+        return
+    except OSError:
+      pass
+    atomic_json(path, data)
 
   def _work(self, action: str, payload: dict, lock) -> None:
     failed = True
     try:
+      self._require_download_allowed()
       self._check_cancelled()
+      self._publish_job(detail={"phase": "catalog"})
       self._refresh()
       self._check_cancelled()
       entries = catalog(self.root)
       variant = payload.get("variant", "standard")
       ids = [payload["model"]] if action == "download" else [mid for mid, row in entries.items()
-            if "artifact_sha256" in row and (not row.get("uses_external_gpu") or self.gpu_present() or payload.get("allowGpuWithoutGpu"))]
+            if "artifact_sha256" in row and (not row.get("uses_external_gpu") or
+              not payload.get("smallOnly") and (self.gpu_present() or payload.get("allowGpuWithoutGpu")))]
       if action != "refresh_manifest":
-        for mid in ids:
+        variants = {mid: ('standard', 'amd') if variant == 'amd' and 'artifact_sha256' in entries[mid] else (variant,) for mid in ids}
+        pending = [mid for mid in ids if any(not self._installed(mid, entries, current) for current in variants[mid])]
+        for index, mid in enumerate(pending, 1):
           self._check_cancelled()
-          if not self._installed(mid, entries, variant):
-            self._publish_job(model=mid)
-            self._download(mid, artifact_entry(mid, entries, variant), variant)
+          for current in variants[mid]:
+            if not self._installed(mid, entries, current):
+              entry = artifact_entry(mid, entries, current)
+              self._publish_job(model=mid, detail={"phase": "downloading", "model": mid, "index": index, "count": len(pending),
+                                                   "received": 0, "total": entry.get("artifact_size", 0), "rate": 0})
+              self._download(mid, entry, current)
       self._check_cancelled()
       self.progress = "Catalog updated" if action == "refresh_manifest" else "Downloaded!"
       failed = False
@@ -763,9 +921,11 @@ class ModelManager:
     fd, temp = tempfile.mkstemp(prefix=".download-", dir=destination.parent)
     try:
       digest, received = hashlib.sha256(), 0
+      rate, sampled_at, sampled_bytes, published_at = 0.0, time.monotonic(), 0, 0.0
       with os.fdopen(fd, "wb") as out:
         for piece in pieces:
-          with self.opener(f"{RESOURCE_URL}/models/{GENERATION}/{mid}/{piece}", timeout=30) as response:
+          generation = 'v25' if entry.get('_source_contract') == 'dom_v25_protocol5' else GENERATION
+          with self.opener(f"{RESOURCE_URL}/models/{generation}/{mid}/{piece}", timeout=30) as response:
             while data := response.read(1024 * 1024):
               self._check_cancelled()
               received += len(data)
@@ -773,15 +933,23 @@ class ModelManager:
                 raise ModelError("Model exceeds its declared size")
               out.write(data)
               digest.update(data)
+              now = time.monotonic()
+              if now - sampled_at >= 0.5:
+                instant = (received - sampled_bytes) / (now - sampled_at)
+                rate = instant if rate == 0 else rate * 0.7 + instant * 0.3
+                sampled_at, sampled_bytes = now, received
               progress = f"{display_name}: {received * 100 // size}%"
-              if progress != self.progress:
-                self._publish_job(progress=progress)
+              if progress != self.progress or now - published_at >= 0.5:
+                published_at = now
+                self._publish_job(progress=progress, detail={"phase": "downloading", "received": received, "total": size, "rate": int(rate)})
+        self._publish_job(detail={"phase": "verifying", "received": received, "total": size, "rate": 0})
         out.flush()
         os.fsync(out.fileno())
       if received != size or digest.hexdigest() != entry["artifact_sha256"]:
         raise ModelError("Model checksum did not match; download discarded")
+      self._publish_job(detail={"phase": "installing"})
       with state_lock(self.root):
-        self._require_parked()
+        self._require_download_allowed()
         self._check_cancelled()
         os.replace(temp, destination)
       self.checked.pop(f"{mid}:{variant}", None)

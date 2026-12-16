@@ -11,7 +11,7 @@ from opendbc.safety import LEN_TO_DLC
 libsafety_dir = os.path.dirname(os.path.abspath(__file__))
 
 
-def _build_libsafety(release: bool = False) -> str:
+def _build_libsafety(release: bool = False, output_dir: str | Path | None = None) -> str:
   """Compile libsafety.so to a temp file and return its path."""
   root = str(Path(libsafety_dir).parents[3])
   safety_c = os.path.join(libsafety_dir, "safety.c")
@@ -26,17 +26,26 @@ def _build_libsafety(release: bool = False) -> str:
     ldflags = ['-fprofile-arcs', '-ftest-coverage']
   else:
     ldflags = ['-fsanitize=undefined', '-fno-sanitize-recover=undefined']
+    if os.environ.get("SAFETY_UBSAN_TRAP") == "1":
+      ldflags.append('-fsanitize-undefined-trap-on-error')
   cflags += ldflags
   if not release:
     cflags += ['-DALLOW_DEBUG']
 
-  fd, safety_os = tempfile.mkstemp(suffix='.os', dir=libsafety_dir)
+  fd, safety_os = tempfile.mkstemp(suffix='.os', dir=output_dir or libsafety_dir)
   os.close(fd)
-  fd, libsafety_so = tempfile.mkstemp(suffix='.so')
-  os.close(fd)
-
-  subprocess.check_call(['cc', '-fPIC', *cflags, '-I', root, '-c', safety_c, '-o', safety_os])
-  subprocess.check_call(['cc', '-shared', safety_os, '-o', libsafety_so, *ldflags])
+  libsafety_so = None
+  try:
+    fd, libsafety_so = tempfile.mkstemp(suffix='.so', dir=output_dir)
+    os.close(fd)
+    subprocess.check_call(['cc', '-fPIC', *cflags, '-I', root, '-c', safety_c, '-o', safety_os])
+    subprocess.check_call(['cc', '-shared', safety_os, '-o', libsafety_so, *ldflags])
+  except BaseException:
+    if libsafety_so is not None:
+      Path(libsafety_so).unlink(missing_ok=True)
+    raise
+  finally:
+    Path(safety_os).unlink(missing_ok=True)
   return libsafety_so
 
 
@@ -91,7 +100,9 @@ class CANPacket:
 ffi.cdef("void mutation_set_active_mutant(int id); int mutation_get_active_mutant(void);")
 
 class LibSafety:
-  pass
+  def safety_rx_hook(self, packet: CANPacket, /) -> bool: ...
+  def aol_get_request_mask(self, /) -> int: ...
+  def aol_get_permission_mask(self, /) -> int: ...
 libsafety: LibSafety
 libpath: str
 

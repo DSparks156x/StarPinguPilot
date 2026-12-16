@@ -108,6 +108,7 @@ class ProjectedScene:
   slower_source_observed_mono_s: float | None = None
   chill_source_observed_mono_s: float | None = None
   chill_observation: ChillSceneObservation | None = None
+  perceived_stop: bool = False
 
 
 def paired_clocks_ns() -> tuple[int, int, int] | None:
@@ -220,9 +221,21 @@ def _horizon(model) -> float | None:
     finite = tuple(value for value in parsed if value is not None)
     if any(b < a for a, b in zip(finite, finite[1:], strict=False)):
       return None
-    return finite[-1]
+    return min(finite[-1] + _bend_excess(model, finite), 500.0)
   except (AttributeError, TypeError, ValueError, OverflowError):
     return None
+
+
+def _bend_excess(model, distances: tuple[float, ...]) -> float:
+  """Arc length minus forward reach; a bend alone must not read as a shortening plan."""
+  try:
+    offsets = tuple(model.position.y)
+  except (AttributeError, TypeError, ValueError, OverflowError):
+    return 0.0
+  if len(offsets) != len(distances) or any(_number(value, low=-500.0, high=500.0) is None for value in offsets):
+    return 0.0
+  return sum(math.hypot(x1 - x0, y1 - y0) - (x1 - x0)
+             for x0, x1, y0, y1 in zip(distances, distances[1:], offsets, offsets[1:], strict=False))
 
 
 def _standstill_path_extent(model) -> float | None:
@@ -302,6 +315,8 @@ class SceneProjector:
     self.curve_detector = CurveDetector()
     self.lead_detector = LeadDetector()
     self.stop_detector = StopLightDetector()
+    # Display-only state must survive AOL without warming the control detector.
+    self.perception_stop_detector = StopLightDetector()
     self.slower_lead_detector = SlowerLeadDetector()
     self.chill_detector = ChillSceneDetector()
     self.signal_lane_tracker = SignalLaneTracker()
@@ -317,6 +332,7 @@ class SceneProjector:
     self.curve_detector.reset()
     self.lead_detector.reset()
     self.stop_detector.invalidate()
+    self.perception_stop_detector.reset()
     self.slower_lead_detector.reset()
     self.chill_detector.reset()
     self.signal_lane_tracker.reset()
@@ -406,6 +422,7 @@ class SceneProjector:
     selected_t_follow_observed_mono_ns: int | None = None,
     owner_context: ConditionalOwnerContext | None = None,
     signal_options: CEMOptions | None = None,
+    cruise_ceiling_mps: float | None = None,
   ) -> ProjectedScene:
     if (
       type(now_mono_ns) is not int
@@ -441,6 +458,9 @@ class SceneProjector:
     speed = _ego_speed(car) if car is not None and _field(car, 'canValid') is True and _field(car, 'canTimeout') is False else None
     cruise_kph = _number(_field(car, 'vCruise'), high=V_CRUISE_UNSET_KPH) if speed is not None else None
     cruise = cruise_kph * KPH_TO_MPS if cruise_kph is not None and 0 < cruise_kph < V_CRUISE_UNSET_KPH else None
+    if cruise_ceiling_mps is not None:
+      cap = _number(cruise_ceiling_mps, high=V_CRUISE_UNSET_KPH * KPH_TO_MPS)
+      cruise = min(cruise, cap) if cruise is not None and cap is not None and cap > 0 else None
     curvature = _number(_field(controls, 'curvature'), low=-1.0, high=1.0) if controls is not None else None
     raw_curve = abs(speed * speed * curvature) >= FROZEN_CURVE_ACCEL_MPS2 if speed is not None and curvature is not None else None
     horizon = None
@@ -460,10 +480,11 @@ class SceneProjector:
           # projecting forward. Use that endpoint only to clear an existing stop;
           # Curve geometry and cold stop acquisition retain strict validation.
           stop_horizon = _standstill_clear_horizon(model)
-        # A fresh discrete stop bit can corroborate an existing Ford stopped
-        # hold even when geometry is unavailable. Geometry admission stays strict.
+        # A fresh stop bit can corroborate a Ford hold or re-arm a light just
+        # released at standstill; cold stop acquisition still needs geometry.
         current_stop = model_should_stop if (stop_horizon is not None or
-          _field(cp, 'carFingerprint') in FORD_STOP_NAMES and _field(car, 'standstill') is True) else None
+          (_field(cp, 'carFingerprint') in FORD_STOP_NAMES or self.stop_detector.released_standstill_light) and
+          _field(car, 'standstill') is True) else None
     lead = _lead(radar) if radar is not None else None
     car_valid = speed is not None
     headway_fresh = (
@@ -500,15 +521,16 @@ class SceneProjector:
     raw_road = None
     filtered_curve = None
     curve_usable = False
+    left_blinker, right_blinker = _field(car, 'leftBlinker'), _field(car, 'rightBlinker')
     if (
       model is not None
       and horizon is not None
       and speed is not None
       and curvature is not None
-      and type(_field(car, 'leftBlinker')) is bool
-      and type(_field(car, 'rightBlinker')) is bool
+      and type(left_blinker) is bool
+      and type(right_blinker) is bool
     ):
-      raw = frozen_raw_curve(model, speed, curvature, car.leftBlinker, car.rightBlinker)
+      raw = frozen_raw_curve(model, speed, curvature, left_blinker, right_blinker)
       if raw is not None:
         raw_road, raw_curve = raw
         if type(curve_mode) is bool:
@@ -603,6 +625,23 @@ class SceneProjector:
     launch_horizon = stop_horizon if stop_horizon is not None else (
       _standstill_clear_horizon(model) if model_transport_current else None)
     stationary_launch_clear = _stationary_launch_clear(model, car, lead, launch_horizon)
+    # Qualify a stationary launch release and keep it valid after clearing; never acquire a stop or
+    # qualify spatial/lead geometry from this bounded launch prefix.
+    if (not stationary_launch_clear and model_transport_current and car_valid and
+        control is not None and selfdrive is not None and control.enabled and control.longActive and selfdrive.enabled and
+        lead is not None and radar is not None):
+      from openpilot.starpilot.conditional_mode.launch_geometry import qualified_launch_horizon
+      try:
+        lead_present = any(item.present for item in (radar.leadOne, radar.leadTwo))
+        launch = qualified_launch_horizon(model, car, lead_present)
+        if (launch is None and self.stop_detector.standstill_committed and self.stop_detector.standstill_reason == 'light' and
+            traffic is False and sign is False and dashboard_sign is False and forcing is False):
+          launch = qualified_launch_horizon(model, car, lead_present, gradual=True)
+      except (AttributeError, TypeError, ValueError, OverflowError):
+        launch = None
+      if launch is not None:
+        launch_horizon, stationary_launch_clear = launch, True
+
     if stationary_launch_clear:
       # Continue a proven stationary launch after its stop commitment clears.
       # This bounded geometry cannot acquire a stop or qualify curve/lead data.
@@ -649,6 +688,13 @@ class SceneProjector:
       stop_observation = StopObservation(None, None, None, None)
     else:
       stop_observation = self.stop_detector.step(stop_frame)
+    # Independent informational scene. Never consumed by policy or actuation.
+    # Reuse the already projected frame, with all existing lead/turn/freshness gates.
+    if safe_mode is not False:
+      self.perception_stop_detector.reset()
+      perceived_stop = False
+    else:
+      perceived_stop = self.perception_stop_detector.step(stop_frame).light_detected is True
     # Dashboard/pedal evidence is decisive only while stopped. The detector
     # checks both then; stale values cannot become a false hold observation.
 
@@ -792,4 +838,5 @@ class SceneProjector:
       slower_stamp_ns,
       chill_stamp,
       chill_observation,
+      perceived_stop,
     )

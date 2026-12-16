@@ -4,9 +4,11 @@ from opendbc.car import DT_CTRL, structs
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.interfaces import MAX_CTRL_SPEED
 from opendbc.car.toyota.values import ToyotaFlags
+from opendbc.car.toyota.pedal import supports_standstill_resume
 
 from openpilot.selfdrive.selfdrived.events import Events
 from openpilot.starpilot.car.events import event_rules, unsupported_gear
+from openpilot.starpilot.car.ford.aol import stock_conventional_cruise_supported
 
 ButtonType = structs.CarState.ButtonEvent.Type
 GearShifter = structs.CarState.GearShifter
@@ -18,6 +20,7 @@ class CarEvents:
   def __init__(self, CP: structs.CarParams):
     self.CP = CP
     self.event_rules = event_rules(CP)
+    self.toyota_pedal_resume = supports_standstill_resume(CP)
 
     from opendbc.car.gm.values import is_volt_cc_profile
     self.volt_cc_profile = CP.brand == "gm" and is_volt_cc_profile(CP)
@@ -25,6 +28,10 @@ class CarEvents:
     self.low_speed_alert = False
     self.no_steer_warning = False
     self.silent_steer_warning = True
+    self.leapmotor_cancel = None
+    if CP.brand == 'leapmotor':
+      from openpilot.starpilot.car.leapmotor.events import CarCancel
+      self.leapmotor_cancel = CarCancel()
 
   def update(self, CS: car.CarState, CS_prev: car.CarState, CC: car.CarControl):
     if self.CP.brand in ('body', 'mock'):
@@ -64,7 +71,10 @@ class CarEvents:
       # TODO: when we check for unexpected disengagement, check gear not S1, S2, S3
       if self.CP.openpilotLongitudinalControl:
         # Only can leave standstill when planner wants to move
-        if CS.cruiseState.standstill and not CS.brakePressed and (CC.cruiseControl.resume or self.CP.flags & ToyotaFlags.HYBRID.value):
+        pedal_resuming = (self.toyota_pedal_resume and CC.longActive and CC.cruiseControl.resume and CC.actuators.accel > 0 and
+                          CS.canValid and not CS.canTimeout and not CS.accFaulted and not CS.stockAeb and not CS.gasPressed)
+        if (not self.CP.autoResumeSng and not pedal_resuming and CS.standstill and CS.cruiseState.standstill and not CS.brakePressed and
+            (CC.cruiseControl.resume or self.CP.flags & ToyotaFlags.HYBRID.value)):
           events.add(EventName.resumeRequired)
         if CS.vEgo < self.CP.minEnableSpeed:
           events.add(EventName.belowEngageSpeed)
@@ -84,7 +94,8 @@ class CarEvents:
           events.add(EventName.buttonEnable)
       # Enabling at a standstill with brake is allowed
       # TODO: verify 17 Volt can enable for the first time at a stop and allow for all GMs
-      if CS.vEgo < self.CP.minEnableSpeed and not (CS.standstill and CS.brakePressed and
+      # Zero permits standstill, including a filtered-speed undershoot below zero.
+      if self.CP.minEnableSpeed > 0. and CS.vEgo < self.CP.minEnableSpeed and not (CS.standstill and CS.brakePressed and
                                                    self.CP.networkLocation == NetworkLocation.fwdCamera):
         events.add(EventName.belowEngageSpeed)
       if CS.cruiseState.standstill:
@@ -100,6 +111,11 @@ class CarEvents:
       # TODO: this needs to be implemented generically in carState struct
       # if CC.eps_timer_soft_disable_alert:
       #   events.add(EventName.steerTimeLimit)
+
+    elif self.CP.brand == 'leapmotor':
+      if self.leapmotor_cancel is not None and self.leapmotor_cancel.update(CS, CS_prev):
+        from openpilot.starpilot.car.leapmotor.events import announce
+        announce(events)
 
     return events
 
@@ -118,7 +134,7 @@ class CarEvents:
     if CS.seatbeltUnlatched:
       events.add(EventName.seatbeltNotLatched)
     if ((CS.gearShifter != GearShifter.drive and CS.gearShifter not in CI.DRIVABLE_GEARS) or
-        unsupported_gear(self.CP, CS.gearShifter)):
+        unsupported_gear(self.CP, CS.gearShifter, regen_braking=CS.regenBraking)):
       events.add(EventName.wrongGear)
     if CS.gearShifter == GearShifter.reverse:
       events.add(EventName.reverseGear)
@@ -136,7 +152,7 @@ class CarEvents:
       events.add(EventName.stockLkas)
     if CS.vEgo > MAX_CTRL_SPEED:
       events.add(EventName.speedTooHigh)
-    if CS.cruiseState.nonAdaptive:
+    if CS.cruiseState.nonAdaptive and not stock_conventional_cruise_supported(self.CP):
       events.add(EventName.wrongCruiseMode)
     if CS.brakeHoldActive and self.CP.openpilotLongitudinalControl:
       events.add(EventName.brakeHold)

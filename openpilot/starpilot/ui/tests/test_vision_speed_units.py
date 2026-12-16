@@ -1,4 +1,4 @@
-"""Recognized sign numbers through the Vision wire, SLC, cruise SET and both HUDs."""
+"""Vision units stay consistent through SLC and both HUDs while SET stays independent."""
 
 from dataclasses import replace
 from types import SimpleNamespace
@@ -9,15 +9,13 @@ import pytest
 
 from openpilot.cereal import messaging
 from openpilot.common.constants import CV
-from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.starpilot.longitudinal.tests.test_cruise_ceiling import messages
-from openpilot.starpilot.speed_limits.physical_actions import command_applicable
 from openpilot.starpilot.speed_limits.runtime import Action, Runtime
 from openpilot.starpilot.speed_limits.runtime_settings import parse
 from openpilot.starpilot.speed_limits.tests.test_runtime_replay import ReplaySM
 from openpilot.starpilot.speed_limits.vision import producer
 from openpilot.starpilot.ui.onroad_compact_widgets import CompactHudRenderer
-from openpilot.starpilot.ui.onroad_large_widgets import UnifiedSpeedWidget
+from openpilot.starpilot.ui.onroad_large_widgets import CurrentSpeedHud, UnifiedSpeedWidget
 from openpilot.starpilot.ui.onroad_state import OnroadState, speed_limit_from_message
 from openpilot.starpilot.ui.presentation import Profile
 from openpilot.starpilot.ui.tests.test_unified_speed_native import drawing as drawing, fonts, foreground_calls
@@ -28,7 +26,7 @@ from openpilot.starpilot.ui.tests.test_unified_speed_native import drawing as dr
 @pytest.mark.parametrize('confirmation', [False, True])
 @pytest.mark.parametrize('metric, number', [(False, 30), (False, 50), (False, 80),
                                          (True, 30), (True, 50), (True, 80), (True, 100), (True, 120)])
-def test_vision_sign_and_cruise_set_use_the_configured_units(profile, confirmation, metric, number):
+def test_vision_sign_and_slc_cap_use_configured_units_without_rewriting_set(profile, confirmation, metric, number, drawing):
   sent = []
   producer._send(SimpleNamespace(send=lambda service, event: sent.append(event)),
                  session='camera', status='valid', stream='road', is_metric=metric,
@@ -51,7 +49,7 @@ def test_vision_sign_and_cruise_set_use_the_configured_units(profile, confirmati
   now = 1_010_000_000
   sm = ReplaySM(data, now)
   cp = SimpleNamespace(brand='hyundai', carFingerprint='IONIQ6', openpilotLongitudinalControl=True, pcmCruise=False)
-  runtime = Runtime(parse({'SpeedLimitController': True, 'SLCConfirmation': confirmation, 'SLCPriority1': 'Vision'}),
+  runtime = Runtime(parse({'SpeedLimitController': True, 'SLCConfirmation': int(confirmation), 'SLCPriority1': 'Vision'}),
                     session_id='units', vision_enabled=True, vision_control_qualified=True, is_metric=metric)
   output = runtime.step(sm, cp, now_ns=now, now_boot_ns=now + 4_000_000_000)
 
@@ -59,9 +57,11 @@ def test_vision_sign_and_cruise_set_use_the_configured_units(profile, confirmati
     current = OnroadState(True, False, 20., cruise_kph, speed_limit_from_message(state),
                           metric=metric, longitudinal_active=True, observed_ns=now, drive_frame=1)
     font = fonts(profile)
+    drawing['horizon_label'].reset_mock()
     if profile == Profile.LARGE:
       widget = UnifiedSpeedWidget(font)
       widget.render(rl.Rectangle(30, 30, 1800, 1020), current)
+      CurrentSpeedHud(font).render(rl.Rectangle(30, 30, 1800, 1020), current)
       widget.sign.render_confirmation(current)
     else:
       widget = CompactHudRenderer(font, Mock())
@@ -69,27 +69,24 @@ def test_vision_sign_and_cruise_set_use_the_configured_units(profile, confirmati
       widget._speed_limit_widget.render_confirmation(current)
       widget.render_max_speed(current)
       widget.render_max_speed(replace(current, observed_ns=now + 20_000_000))
-    return [call.args[0] for call in foreground_calls(font.draw)]
+    return [call.args[0] for call in foreground_calls(font.draw) + drawing['horizon_label'].call_args_list]
 
   texts = render(output.message.slcState, 90.)
-  assert 'VISION' in texts and str(number) in texts
+  # The sign is always the VISION limit, whether or not SET is below it.
+  assert str(number) in texts and 'VISION' in texts
+  assert not any(text in ('SET IS LOW', 'RAISE SET', 'LIMIT') for text in texts)
   if confirmation:
-    assert output.command is None and output.message.slcState.hasPending
+    assert output.message.slcState.hasPending
     state = output.message.slcState
     now += 20_000_000
     sm.advance(now)
     output = runtime.step(sm, cp, now_ns=now, now_boot_ns=now + 4_000_000_000,
                           request=Action('units', 1, state.decisionId, state.presentationId, 'accept'))
-  assert output.command is not None
-  command = output.command.slcCruiseCommand
-  assert command.targetMps == pytest.approx(expected_mps)
-  assert command_applicable(command, output.message.slcState, None, 'card', now, 90 / 3.6,
-                            long_active=True, button_event=False)
-  cruise = VCruiseHelper(cp)
-  cruise.apply_slc_target(command.targetMps, metric)
-  expected_kph = number if metric else round(number * CV.MPH_TO_KPH, 1)
-  assert cruise.v_cruise_kph == pytest.approx(expected_kph)
-  assert cruise.v_cruise_cluster_kph == pytest.approx(expected_kph)
-  texts = render(output.message.slcState, cruise.v_cruise_kph)
-  assert texts.count(str(number)) >= 2
-  assert ('SET' if profile == Profile.LARGE else 'MAX') in texts
+  assert output.result.ceiling is not None
+  assert output.result.ceiling.speed_mps == pytest.approx(expected_mps)
+  assert car.vCruise == car.vCruiseCluster == 90.
+  texts = render(output.message.slcState, car.vCruise)
+  assert str(number) in texts
+  assert str(round(90. if metric else 90. * CV.KPH_TO_MPH)) in texts
+  assert 'MAX' in texts
+  assert 'VISION' in texts and not any(text in ('SET IS LOW', 'RAISE SET', 'LIMIT') for text in texts)

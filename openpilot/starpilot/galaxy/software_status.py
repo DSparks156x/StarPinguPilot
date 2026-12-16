@@ -14,6 +14,7 @@ from openpilot.common.hardware import PC
 from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
 from openpilot.starpilot.ui.brand import DISPLAY_VERSION
+from openpilot.starpilot.software.operation import operation
 
 
 MAX_FIELD_BYTES = 256
@@ -27,7 +28,7 @@ def _fast_state(raw):
   try:
     value = json.loads(raw) if raw is not None else None
     if not isinstance(value, dict) or value.get("version") != 1 or value.get("stage") not in (
-        "preparing", "fetching", "validating", "applying", "submodules", "rebooting", "complete", "error", "finalizing"):
+        "preparing", "fetching", "validating", "applying", "agnos", "submodules", "rebooting", "complete", "error", "finalizing"):
       return None
     detail = value.get("detail")
     if not isinstance(detail, str) or len(detail) > 512:
@@ -45,6 +46,9 @@ def _fast_state(raw):
       completed = check.get('completedAt')
       if completed is None or type(completed) in (int, float) and 0 <= completed < float('inf'):
         result['check'] = {key: check[key] for key in ('state', 'branch', 'detail', 'completedAt') if key in check}
+    request = operation(value.get('operation'))
+    if request is not None:
+      result['operation'] = request
     return result
   except (TypeError, ValueError):
     return None

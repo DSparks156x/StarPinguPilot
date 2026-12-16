@@ -43,8 +43,8 @@
     {
       "path": "tinygrad_repo",
       "url": "https://github.com/tinygrad/tinygrad.git",
-      "commit": "ec91b74b5b6b0fc924b72d3f27689679ca2438b9",
-      "tree": "1cb22a40b0aa242b2e432fc7b88f8b85fc391f81",
+      "commit": "9ae5c0bd3d41b172e156ad3298b7be17d9321afe",
+      "tree": "cd4b1e8ffa7b4979fdb058a817d8c2f337cbddf7",
       "exclude": [
         "AGENTS.md"
       ]
@@ -65,8 +65,8 @@
     {
       "path": "jetlink_repo",
       "url": "https://github.com/zoompilot/jetlink.git",
-      "commit": "a863c3801da6fd925d14eb1f5b1e250f8efcc649",
-      "tree": "70cabdd689e2f1d95f31c95ede0c7990b41e550c",
+      "commit": "9cfde98eec1d7cc714d800504944cf1a3944513d",
+      "tree": "dbcb53149dbc8ae5df9d8236deeb216f2493a5f9",
       "include": [
         "jetlink",
         "LICENSE",

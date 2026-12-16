@@ -1,4 +1,5 @@
-#pragma once
+#ifndef SAFETY_MODES_VOLKSWAGEN_PQ_H
+#define SAFETY_MODES_VOLKSWAGEN_PQ_H
 
 #include "opendbc/safety/declarations.h"
 #include "opendbc/safety/modes/volkswagen_common.h"
@@ -15,7 +16,9 @@
 #define MSG_LDW_1               0x5BEU   // TX by OP, Lane line recognition and text alerts
 #define MSG_MFLA_1              0x65AU   // TX by OP (StarPinguPilot), HBA camera frame carrying camera lights to the J519
 
-#include "opendbc/safety/modes/volkswagen_pq_aol.h"  // StarPinguPilot
+#include "opendbc/safety/modes/volkswagen_pq_pingu_aol.h"  // StarPinguPilot
+
+#include "opendbc/safety/modes/volkswagen_pq_aol.h"
 
 static uint32_t volkswagen_pq_get_checksum(const CANPacket_t *msg) {
   return (uint32_t)msg->data[(msg->addr == MSG_MOTOR_5) ? 7 : 0];
@@ -84,14 +87,14 @@ static int volkswagen_pq_hca_rate(uint16_t param, uint16_t shift, int stock_rate
 
 static safety_config volkswagen_pq_init(uint16_t param) {
   // Transmit of GRA_Neu is allowed on bus 0 and 2 to keep compatibility with gateway and camera integration
-  static const CanMsg VOLKSWAGEN_PQ_STOCK_TX_MSGS[] = {
+  static CanMsg VOLKSWAGEN_PQ_STOCK_TX_MSGS[] = {
     {MSG_HCA_1, 0, 5, .check_relay = true},
     {MSG_LDW_1, 0, 8, .check_relay = true},
     {MSG_GRA_NEU, 0, 4, .check_relay = false},
     {MSG_GRA_NEU, 2, 4, .check_relay = false},
   };
 
-  static const CanMsg VOLKSWAGEN_PQ_LONG_TX_MSGS[] = {
+  static CanMsg VOLKSWAGEN_PQ_LONG_TX_MSGS[] = {
     {MSG_HCA_1, 0, 5, .check_relay = true},
     {MSG_LDW_1, 0, 8, .check_relay = true},
     {MSG_ACC_SYSTEM, 0, 8, .check_relay = true},
@@ -146,6 +149,25 @@ static safety_config volkswagen_pq_init(uint16_t param) {
   };
 
   volkswagen_common_init();
+  pq_aol_reset();
+#ifdef ALLOW_DEBUG
+  pq_aol_enabled = ((unsigned int)alternative_experience == 32U) && ((param == 8U) || (param == 9U));
+#endif
+  VOLKSWAGEN_PQ_STOCK_TX_MSGS[0].disable_static_blocking = pq_aol_enabled;
+  VOLKSWAGEN_PQ_STOCK_TX_MSGS[1].disable_static_blocking = pq_aol_enabled;
+  VOLKSWAGEN_PQ_LONG_TX_MSGS[0].disable_static_blocking = pq_aol_enabled;
+  VOLKSWAGEN_PQ_LONG_TX_MSGS[1].disable_static_blocking = pq_aol_enabled;
+  if (pq_aol_enabled) {
+    static const AolSafetyPolicy policy = {
+      .reset = pq_aol_reset,
+      .host_request = pq_aol_request,
+      .request_mask = pq_aol_request_mask,
+      .permission_mask = pq_aol_permission,
+      .rx_invalid = pq_aol_clear,
+    };
+    aol_policy = &policy;
+  }
+
 
 #ifdef ALLOW_DEBUG
   volkswagen_longitudinal = GET_FLAG(param, FLAG_VOLKSWAGEN_LONG_CONTROL);
@@ -168,7 +190,11 @@ static safety_config volkswagen_pq_init(uint16_t param) {
     ret = volkswagen_longitudinal ? BUILD_SAFETY_CFG(volkswagen_pq_rx_checks, VOLKSWAGEN_PQ_LONG_TX_MSGS) : \
                                     BUILD_SAFETY_CFG(volkswagen_pq_rx_checks, VOLKSWAGEN_PQ_STOCK_TX_MSGS);
   }
-  if (vw_pq_aol_config_invalid(param)) {  // StarPinguPilot
+  // StarPinguPilot: our PQ_AOL word owns its own config check; otherwise upstream's rule for the Sharan words 8/9
+  // (exact words, since bits 3-8 carry the pingu HCA rates).
+  const bool aol_config_invalid = GET_FLAG(param, FLAG_VOLKSWAGEN_PQ_AOL) ? vw_pq_aol_config_invalid(param) :
+    ((((unsigned int)alternative_experience == 32U) || ((param & ~1U) == 8U)) && !pq_aol_enabled);
+  if (aol_config_invalid) {
     ret.tx_msgs = NULL;
     ret.tx_msgs_len = 0;
   }
@@ -212,7 +238,11 @@ static void volkswagen_pq_rx_hook(const CANPacket_t *msg) {
       bool set_button = GET_BIT(msg, 16U);
       bool resume_button = GET_BIT(msg, 17U);
       if ((volkswagen_set_button_prev && !set_button) || (volkswagen_resume_button_prev && !resume_button)) {
-        controls_allowed = acc_main_on;
+        if (acc_main_on) {
+          enter_controls();
+        } else {
+          controls_allowed = false;
+        }
       }
       volkswagen_set_button_prev = set_button;
       volkswagen_resume_button_prev = resume_button;
@@ -243,6 +273,7 @@ static void volkswagen_pq_rx_hook(const CANPacket_t *msg) {
   }
 
   vw_pq_aol_rx(msg, volkswagen_pq_bus);  // StarPinguPilot
+  pq_aol_rx(msg);
 }
 
 // StarPinguPilot: AOL sources outside the rx checks (Lenkhilfe_2 EPS status, Gate_Komf_1 reverse light)
@@ -262,7 +293,7 @@ static bool volkswagen_pq_tx_hook(const CANPacket_t *msg) {
   // longitudinal limits
   // acceleration in m/s2 * 1000 to avoid floating point math
   const LongitudinalLimits VOLKSWAGEN_PQ_LONG_LIMITS = {
-    .max_accel = 2000,
+    .max_accel = 3000,
     .min_accel = -3500,
     .inactive_accel = 3010,  // VW sends one increment above the max range when inactive
   };
@@ -319,14 +350,19 @@ static bool volkswagen_pq_tx_hook(const CANPacket_t *msg) {
     }
   }
 
+  pq_aol_tx_commit(msg, tx && !relay_malfunction);
   return tx;
 }
 
 const safety_hooks volkswagen_pq_hooks = {
   .init = volkswagen_pq_init,
   .rx = volkswagen_pq_rx_hook,
+  .optional_rx = pq_aol_optional_rx,
+  .fwd = pq_aol_fwd,
   .tx = volkswagen_pq_tx_hook,
   .get_counter = volkswagen_pq_get_counter,
   .get_checksum = volkswagen_pq_get_checksum,
   .compute_checksum = volkswagen_pq_compute_checksum,
 };
+
+#endif  // SAFETY_MODES_VOLKSWAGEN_PQ_H

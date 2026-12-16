@@ -4,7 +4,6 @@ from opendbc.car import Bus
 from opendbc.car.structs import RadarData
 from opendbc.car.toyota.values import CAR, DBC, ToyotaFlags, ARS510_RADAR_CAR
 from opendbc.car.toyota.ars510_acc_target import RadarInterface as Ars510AccRadarInterface
-from opendbc.car.toyota.ars510_radar import RadarInterface as Ars510FusedRadarInterface
 from opendbc.car.interfaces import RadarInterfaceBase
 
 
@@ -36,8 +35,7 @@ class RadarInterface(RadarInterfaceBase):
       return
     self.ars510 = None
     if CP.carFingerprint in ARS510_RADAR_CAR and CP.flags & ToyotaFlags.ARS510_RADAR and not CP.radarUnavailable:
-      parser = Ars510FusedRadarInterface if CP.flags & ToyotaFlags.ARS510_FUSED else Ars510AccRadarInterface
-      self.ars510 = parser(CP)
+      self.ars510 = Ars510AccRadarInterface(CP)
       self.rcp = None
       return
     if CP.flags & ToyotaFlags.TSS2:
@@ -77,7 +75,12 @@ class RadarInterface(RadarInterfaceBase):
     if not self.rcp.can_valid:
       ret.errors.canError = True
 
-    if self.rcp.vl['STATUS_MSG']['RADAR_STATUS'] != 1 or self.rcp.vl['STATUS_MSG']['RADAR_PRE_FAULT'] != 0:
+    status = self.rcp.vl['STATUS_MSG']
+    pre_fault = status['RADAR_PRE_FAULT']
+    # Legacy pre-warning can rise on an empty road before the documented dirty-radar threshold.
+    legacy_pre_warning = (not self.CP.flags & ToyotaFlags.TSS2 and pre_fault == 3 and
+                          status['INVALID_COUNTER'] < 2659)
+    if status['RADAR_STATUS'] != 1 or pre_fault != 0 and not legacy_pre_warning:
       ret.errors.radarUnavailableTemporary = True
 
     for ii in sorted(updated_messages):

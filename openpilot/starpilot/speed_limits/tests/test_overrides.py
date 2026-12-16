@@ -1,4 +1,4 @@
-"""Override intent requires the acceptance decision and causal ledger together."""
+"""Tesla set-speed rule: a held SET needs the acceptance decision and the causal ledger together."""
 
 import unittest
 from dataclasses import replace
@@ -12,12 +12,22 @@ HIGH = acc.Candidate("dashboard", acc.ObservationIdentity(acc.IdentityKind.SESSI
 LOW = acc.Candidate("map", acc.ObservationIdentity(acc.IdentityKind.GEOGRAPHIC, value="road-2"), 15.0)
 SAME = acc.Candidate("map", acc.ObservationIdentity(acc.IdentityKind.GEOGRAPHIC, value="road-3"), 20.0)
 ACTIVE = acc.Authority(acc.Mode.LONGITUDINAL_ONLY, acc.LongitudinalOwner.SYSTEM, False, True, False, False)
-POLICY = acc.Policy(confirm_lower=False, confirm_higher=False)
+# The rule's policy: automatic adoption waits 3 s and another source must hold 2 s (the Policy defaults are 0).
+POLICY = acc.Policy(confirm_lower=False, confirm_higher=False, automatic_adoption_ns=acc.AUTOMATIC_ADOPTION_NS,
+                    source_switch_ns=acc.SOURCE_SWITCH_NS)
 PEDAL_OFF = ov.PedalEvidence(ov.EvidenceKind.VALID, False)
+PAUSE_NS = 750_000_000
 
 
 def observation(candidate=HIGH):
   return acc.Observation(acc.ObservationKind.VALID, candidate)
+
+
+def rule(decision):
+  # As composition does on the rule: a source gap carries no control target.
+  if decision.control_target_mps is not None and decision.state.observation.kind is not acc.ObservationKind.VALID:
+    return replace(decision, control_target_mps=None)
+  return decision
 
 
 class OverrideTests(unittest.TestCase):
@@ -30,7 +40,7 @@ class OverrideTests(unittest.TestCase):
 
   def decision(self, now, *, candidate=HIGH, authority=ACTIVE, policy=POLICY, source=None, adopt=None):
     obs = observation(candidate) if source is None else acc.Observation(source)
-    result = acc.step(self.accepted.state, obs, authority, policy, now_ns=now, adopt=adopt)
+    result = rule(acc.step(self.accepted.state, obs, authority, policy, now_ns=now, adopt=adopt))
     self.accepted = result
     return result
 
@@ -61,9 +71,12 @@ class OverrideTests(unittest.TestCase):
     self.decision(3)
     self.assertEqual(self.reduce(3, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0)).contribution_mps, 25.0)
     self.decision(4, candidate=replace(LOW, source=HIGH.source))
-    self.assertIsNone(self.reduce(4, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0)).contribution_mps)
-    self.decision(5, candidate=LOW)
-    self.assertIsNone(self.reduce(5, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0)).contribution_mps)
+    # Automatic adoption waits AUTOMATIC_ADOPTION_NS on the rule.
+    self.assertEqual(self.reduce(4, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0)).contribution_mps, 25.)
+    self.decision(4 + acc.AUTOMATIC_ADOPTION_NS, candidate=replace(LOW, source=HIGH.source))
+    self.assertIsNone(self.reduce(4 + acc.AUTOMATIC_ADOPTION_NS, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0)).contribution_mps)
+    self.decision(5 + acc.AUTOMATIC_ADOPTION_NS, candidate=LOW)
+    self.assertIsNone(self.reduce(5 + acc.AUTOMATIC_ADOPTION_NS, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0)).contribution_mps)
 
   def test_decrease_only_reduces_an_existing_override(self):
     for existing, previous, chosen, expected in (
@@ -86,13 +99,19 @@ class OverrideTests(unittest.TestCase):
         self.assertEqual(result.contribution_mps, expected)
         self.assertEqual(self.accepted.control_target_mps, HIGH.speed_mps)
 
-  def test_new_adoption_clears_override_and_equal_received_speed_does_not(self):
+  def test_manual_raise_survives_higher_limit_below_it_but_lower_limit_clears(self):
     self.arm(chosen=25.)
     self.decision(3, candidate=SAME)
     self.assertEqual(self.reduce(3, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.)).contribution_mps, 25.)
     mid = replace(SAME, speed_mps=22.)
     self.decision(4, candidate=mid)
-    self.assertIsNone(self.reduce(4, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.)).contribution_mps)
+    self.assertEqual(self.reduce(4, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.)).contribution_mps, 25.)
+    self.decision(3_000_000_004, candidate=mid)
+    self.assertEqual(self.reduce(3_000_000_004, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.)).contribution_mps, 25.)
+    self.decision(3_000_000_005, candidate=LOW)
+    self.reduce(3_000_000_005, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.))
+    self.decision(6_000_000_005, candidate=LOW)
+    self.assertIsNone(self.reduce(6_000_000_005, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.)).contribution_mps)
 
   def test_pedal_tracks_current_ego_and_release_restores_persistence(self):
     self.arm()
@@ -110,16 +129,16 @@ class OverrideTests(unittest.TestCase):
     paused = replace(ACTIVE, longitudinal_active=False)
     self.decision(3, authority=paused)
     self.assertIsNone(self.reduce(3, authority=paused, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0)).context)
-    self.decision(3 + ov.SUSPENSION_NS - 1, authority=paused)
-    self.reduce(3 + ov.SUSPENSION_NS - 1, authority=paused, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0))
-    self.decision(3 + ov.SUSPENSION_NS - 1)
-    resumed = self.reduce(3 + ov.SUSPENSION_NS - 1, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0))
+    self.decision(3 + PAUSE_NS - 1, authority=paused)
+    self.reduce(3 + PAUSE_NS - 1, authority=paused, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0))
+    self.decision(3 + PAUSE_NS - 1)
+    resumed = self.reduce(3 + PAUSE_NS - 1, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0))
     self.assertEqual(resumed.contribution_mps, 25.0)
     self.assertNotEqual(resumed.context.context_id, self.first.context.context_id)
-    self.decision(ov.SUSPENSION_NS + 10, authority=paused)
-    self.reduce(ov.SUSPENSION_NS + 10, authority=paused, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0))
-    self.decision(2 * ov.SUSPENSION_NS + 10)
-    self.assertEqual(self.reduce(2 * ov.SUSPENSION_NS + 10, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0)).contribution_mps, 25.)
+    self.decision(PAUSE_NS + 10, authority=paused)
+    self.reduce(PAUSE_NS + 10, authority=paused, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0))
+    self.decision(2 * PAUSE_NS + 10)
+    self.assertEqual(self.reduce(2 * PAUSE_NS + 10, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0)).contribution_mps, 25.)
 
   def test_stale_missing_and_display_only_suppress_output_and_watermark(self):
     self.arm()
@@ -148,12 +167,14 @@ class OverrideTests(unittest.TestCase):
     pending_policy = acc.Policy(confirm_lower=True, confirm_higher=True)
     state = replace(acc.new_session(SESSION, acc.AcceptedLimit(HIGH, SESSION, 0)), received_speed_mps=HIGH.speed_mps)
     pending = acc.step(state, observation(LOW), ACTIVE, pending_policy, now_ns=0)
+    assert pending.state.pending is not None
     action = acc.DriverAction(SESSION, 1, pending.state.pending.decision_id, acc.ActionKind.ACCEPT)
     ledger = arb.step(arb.new_ledger(SESSION), arb.BeginAction(SESSION, 1, arb.Origin.DRIVER_CRUISE,
                                                                self.first.context.context_id), now_ns=1).state
     accepted = acc.step(pending.state, observation(LOW), ACTIVE, pending_policy, now_ns=2, action=action)
     ledger = arb.resolve_acceptance(ledger, 1, accepted, now_ns=2).state
     delayed = arb.step(ledger, arb.CruiseChange(SESSION, 1, 1, 20.0, 25.0), now_ns=60_000_000_000).change
+    assert delayed is not None
     self.assertEqual(delayed.disposition, arb.Disposition.SLC_CONSUMED)
     self.decision(60_000_000_000)
     result = self.reduce(60_000_000_000, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0), change=delayed)
@@ -204,7 +225,7 @@ class OverrideTests(unittest.TestCase):
     rejected = acc.step(pending.state, observation(lower), ACTIVE, confirmation, now_ns=4, action=action)
     self.accepted = rejected
     self.assertEqual(self.reduce(4, policy=confirmation, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0)).contribution_mps, 25.0)
-    self.assertIn(lower, rejected.state.rejected)
+    self.assertEqual(rejected.state.rejected, lower)
 
   def test_provider_flapping_preserves_override_until_the_new_limit_qualifies(self):
     self.arm()
@@ -213,6 +234,8 @@ class OverrideTests(unittest.TestCase):
       retained = self.reduce(now, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.))
       self.assertEqual(retained.contribution_mps, 25.)
     now = 5 + acc.SOURCE_SWITCH_NS
+    self.decision(now, candidate=LOW)
+    now += acc.AUTOMATIC_ADOPTION_NS  # then the automatic-adoption wait
     self.decision(now, candidate=LOW)
     adopted = self.reduce(now, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.))
     self.assertIsNone(adopted.contribution_mps)
@@ -230,7 +253,7 @@ class OverrideTests(unittest.TestCase):
     prior = acc.AcceptedLimit(acc.Candidate("map", acc.ObservationIdentity(acc.IdentityKind.GEOGRAPHIC, value="road"), 20.0),
                               "prior-drive", 0)
     policy = acc.Policy()
-    decision = acc.step(acc.new_session(SESSION, prior), acc.Observation(acc.ObservationKind.ABSENT), ACTIVE, policy, now_ns=1)
+    decision = rule(acc.step(acc.new_session(SESSION, prior), acc.Observation(acc.ObservationKind.ABSENT), ACTIVE, policy, now_ns=1))
     result = ov.step(ov.new_session(SESSION), decision, ACTIVE, policy, self.selected, PEDAL_OFF, now_ns=1)
     self.assertFalse(result.errors)
     self.assertIsNone(result.context)
@@ -297,6 +320,7 @@ class OverrideTests(unittest.TestCase):
     replay = ov.step(next_state.state, next_acceptance, ACTIVE, POLICY, ov.SelectedEvidence(ov.EvidenceKind.VALID, 26.0),
                      PEDAL_OFF, now_ns=1, change=fresh)
     self.assertIsNone(replay.contribution_mps)
+    assert replay.event_receipt is not None
     self.assertEqual(replay.event_receipt.status, "foreign_session")
 
   def test_malformed_state_is_inert(self):
@@ -322,17 +346,18 @@ class OverrideTests(unittest.TestCase):
     self.arm()
     old_effect = self.classified(effect=2, now=3, chosen=26.0)
     self.decision(3, candidate=replace(LOW, source=HIGH.source))
-    lower = self.reduce(3, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 26.0), change=old_effect)
+    self.decision(3 + acc.AUTOMATIC_ADOPTION_NS, candidate=replace(LOW, source=HIGH.source))
+    lower = self.reduce(3 + acc.AUTOMATIC_ADOPTION_NS, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 26.0), change=old_effect)
     self.assertIsNone(lower.contribution_mps)
     self.assertFalse(lower.event_receipt.consumed)
     self.assertNotEqual(lower.context, self.first.context)
 
     ledger = arb.step(arb.new_ledger(SESSION), arb.BeginAction(SESSION, 2, arb.Origin.DRIVER_CRUISE,
-                                                               lower.context.context_id), now_ns=4).state
-    ledger = arb.step(ledger, arb.ResolveAction(SESSION, 2, arb.Disposition.DRIVER_INTENT), now_ns=4).state
-    fresh = arb.step(ledger, arb.CruiseChange(SESSION, 3, 2, 26.0, 27.0), now_ns=5).change
-    self.decision(5, candidate=LOW)
-    rearmed = self.reduce(5, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 27.0), change=fresh)
+                                                               lower.context.context_id), now_ns=3_000_000_004).state
+    ledger = arb.step(ledger, arb.ResolveAction(SESSION, 2, arb.Disposition.DRIVER_INTENT), now_ns=3_000_000_004).state
+    fresh = arb.step(ledger, arb.CruiseChange(SESSION, 3, 2, 26.0, 27.0), now_ns=3_000_000_005).change
+    self.decision(3_000_000_005, candidate=LOW)
+    rearmed = self.reduce(3_000_000_005, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 27.0), change=fresh)
     self.assertTrue(rearmed.event_receipt.consumed)
     self.assertEqual(rearmed.contribution_mps, 27.0)
 
@@ -362,6 +387,7 @@ class OverrideTests(unittest.TestCase):
     again = self.reduce(4, acceptance=adopted, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 25.0))
     self.assertEqual(again.context, result.context)
     delayed = arb.step(ledger, arb.CruiseChange(SESSION, 3, 2, 25.0, 20.0), now_ns=10_000_000_000).change
+    assert delayed is not None
     self.assertEqual(delayed.disposition, arb.Disposition.SLC_CONSUMED)
     self.decision(10_000_000_000)
     no_rearm = self.reduce(10_000_000_000, selected=ov.SelectedEvidence(ov.EvidenceKind.VALID, 20.0), change=delayed)

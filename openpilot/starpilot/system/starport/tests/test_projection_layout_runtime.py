@@ -63,7 +63,8 @@ class TestProjectionLayoutRuntime(unittest.TestCase):
             camera.stream_type = 2
           view.camera.render_camera_model_layer = render
           view._camera_layer(None, SimpleNamespace(customization=default_document(), appearance=OnroadAppearance(),
-                                                   reverse_driver_camera=False))
+                                                   reverse_driver_camera=False, lead_indicator_source_fresh=False,
+                                                   lateral_active=False))
           self.assertEqual(view.camera_stream, 2)
         finally:
           view.close()
@@ -178,6 +179,7 @@ class TestProjectionLayoutRuntime(unittest.TestCase):
           self.assertIsNone(watcher.take(), 'each save is handed over once')
         finally:
           watcher.close()
+      assert watcher._thread is not None
       self.assertFalse(watcher._thread.is_alive())
 
   def test_take_never_touches_files(self):
@@ -302,13 +304,13 @@ class TestProjectionLayoutRuntime(unittest.TestCase):
     appearance = rendered[-1].appearance
     self.assertEqual((appearance.hide_personality_alerts, appearance.wheel_pedal_feedback, appearance.camera_view,
                       appearance.driver_camera_on_reverse, rendered[-1].reverse_driver_camera),
-                     (False, False, CameraViewChoice.DRIVER, True, False), 'the car screen never switches to the driver camera')
-    self.assertIs(adapter.appearance_override(comma).hide_personality_alerts, False, 'the adapter hides notices by AA choice')
+                     (True, False, CameraViewChoice.DRIVER, True, False), 'the car screen never switches to the driver camera')
+    self.assertIs(adapter.appearance_override(comma).hide_personality_alerts, True, 'the shared comma preference controls notices')
     view.apply_layout({**layout, 'hidePersonalityAlerts': True, 'wheelPedalFeedback': True})
     self.assertEqual(invalidated, [1])
     view.render()
     self.assertEqual((rendered[-1].appearance.hide_personality_alerts, rendered[-1].appearance.wheel_pedal_feedback), (True, True))
-    self.assertIs(adapter.appearance_override(OnroadAppearance()).hide_personality_alerts, True)
+    self.assertIs(adapter.appearance_override(OnroadAppearance()).hide_personality_alerts, False, 'stale AA value cannot override the shared choice')
 
   def test_lead_marker_and_info_follow_the_aa_layout_only(self):
     from openpilot.starpilot.ui.appearance_preferences import LeadInfoMode, OnroadAppearance
@@ -317,14 +319,16 @@ class TestProjectionLayoutRuntime(unittest.TestCase):
     native, _ = helper.dependencies()
     native.ui_state.started = True
     comma = OnroadAppearance(show_lead_indicator=True, lead_info_mode=LeadInfoMode.DISTANCE, lead_info_metric=False)
-    state = OnroadState(False, False, None, None, SpeedLimitObservation(), customization=default_document(), appearance=comma)
+    state = OnroadState(False, False, None, None, SpeedLimitObservation(), customization=default_document(), appearance=comma,
+                        lead_indicator_source_fresh=True)
     rendered, painted = [], []
     native.adapter = lambda *_: SimpleNamespace(build=lambda *_a, **_k: SimpleNamespace(onroad=state))
     layout = default_layout_for_viewport((2880, 1080))
     view = projection.ProjectionOnroad(dependencies=native, viewport=(2880, 1080), customization=layout)
     self.addCleanup(view.close)
     view.onroad.render = rendered.append
-    view.camera.render_camera_model_layer = lambda _rect, **kwargs: painted.append(kwargs['lead_display'])
+    view.camera.render_camera_model_layer = lambda _rect, **kwargs: painted.append(
+      (kwargs['markers'].indicator, kwargs['markers'].info_mode, kwargs['markers'].metric))
     view.camera.stream_type = None
 
     def lead(document):

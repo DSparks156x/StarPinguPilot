@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from openpilot.starpilot.system.starport import reconnect_notice
+from openpilot.starpilot.system.starport import car_profiles, reconnect_notice
 from openpilot.starpilot.system.starport.bugsink_diagnosis import stream_loss_kind
 from openpilot.starpilot.system.starport import supervisor as supervisor_module
 from openpilot.starpilot.system.starport.session import ProjectionSession, SharedRadioStall
@@ -33,12 +33,37 @@ def test_no_radio_change_keeps_the_standard_limit(identity):
   end_session(session, hu)
 
 
+def test_unofficial_dongle_ack_limit_replaces_the_standard_one(identity):
+  hu, session, sent = stalled(identity, False)
+  session.ack_timeout = 6.0
+  session.check_progress(now=sent + ProjectionSession.ACK_TIMEOUT + 0.05)
+  session.check_progress(now=sent + 5.9)
+  with pytest.raises(TimeoutError, match="6.0 s") as raised:
+    session.check_progress(now=sent + 6.05)
+  assert not isinstance(raised.value, SharedRadioStall)
+  end_session(session, hu)
+
+
+def test_unofficial_dongle_ack_limit_stays_under_the_shared_radio_grace():
+  assert car_profiles.tuning({"car_profile_override": "unofficial"})["ack_timeout_s"] < ProjectionSession.ACK_GRACE_TIMEOUT
+
+
 def test_radio_change_waits_up_to_the_grace_limit(identity):
   hu, session, sent = stalled(identity, True)
   session.check_progress(now=sent + ProjectionSession.ACK_TIMEOUT + 0.05)
   session.check_progress(now=sent + ProjectionSession.ACK_GRACE_TIMEOUT - 0.1)
   with pytest.raises(SharedRadioStall):
     session.check_progress(now=sent + ProjectionSession.ACK_GRACE_TIMEOUT + 0.05)
+  end_session(session, hu)
+
+
+def test_grace_stops_the_other_join_once(identity):
+  hu, session, sent = stalled(identity, True)
+  stops = []
+  session.radio_stalled = lambda: stops.append(True)
+  session.check_progress(sent + session.ACK_TIMEOUT + 0.1)
+  session.check_progress(sent + session.ACK_TIMEOUT + 1.0)
+  assert stops == [True]
   end_session(session, hu)
 
 
@@ -83,6 +108,13 @@ def test_unfocus_outside_a_grace_is_the_normal_reverse_camera(identity):
   end_session(session, hu)
 
 
+def update_carrier_count(counter, value):
+  # Publish a complete sample, as the kernel's sysfs counter does.
+  pending = counter.with_suffix(".next")
+  pending.write_text(value)
+  pending.replace(counter)
+
+
 def test_watch_reports_a_carrier_change_without_naming_the_network(tmp_path):
   counter = tmp_path / "carrier_changes"
   counter.write_text("4\n")
@@ -91,7 +123,7 @@ def test_watch_reports_a_carrier_change_without_naming_the_network(tmp_path):
   try:
     time.sleep(0.05)
     assert not watch.recent()  # the starting value is not a change
-    counter.write_text("5\n")
+    update_carrier_count(counter, "5\n")
     deadline = time.monotonic() + 2
     while not watch.recent():
       assert time.monotonic() < deadline
@@ -103,6 +135,51 @@ def test_watch_reports_a_carrier_change_without_naming_the_network(tmp_path):
     watch.stop()
 
 
+@pytest.mark.parametrize("carrier, held", [("0\n", True), ("1\n", False), (None, True)])
+def test_watch_holds_home_wifi_only_when_it_was_lost(tmp_path, carrier, held):
+  counter, carrier_path = tmp_path / "carrier_changes", tmp_path / "carrier"
+  counter.write_text("4\n")
+  if carrier is not None:
+    carrier_path.write_text(carrier)  # missing: reading carrier of a down interface fails
+  holds = []
+  watch = SharedRadioWatch(lambda *a, **k: None, interval=0.01, counter=counter, carrier=carrier_path,
+                           on_down=lambda: holds.append(True)).start()
+  try:
+    time.sleep(0.05)
+    update_carrier_count(counter, "5\n")
+    deadline = time.monotonic() + 2
+    while not watch.recent():
+      assert time.monotonic() < deadline
+      time.sleep(0.01)
+    time.sleep(0.05)
+    assert holds == ([True] if held else [])
+  finally:
+    watch.stop()
+
+
+@pytest.mark.parametrize("carrier, stopped", [("1\n", False), ("0\n", True), (None, True)])
+def test_stall_keeps_a_join_that_already_connected(tmp_path, carrier, stopped):
+  carrier_path = tmp_path / "carrier"
+  if carrier is not None:
+    carrier_path.write_text(carrier)
+  stops, logged = [], []
+  watch = SharedRadioWatch(lambda name, **fields: logged.append(name), counter=tmp_path / "carrier_changes",
+                           carrier=carrier_path, on_stall=lambda: stops.append(True))
+  watch.stalled()
+  assert stops == ([True] if stopped else [])
+  assert logged == ([] if stopped else ["other_wifi_join_kept"])
+
+
+@pytest.mark.parametrize("carrier, sharing", [("1\n", True), ("0\n", False), (None, False)])
+def test_watch_reports_a_joined_network_as_sharing_the_radio(tmp_path, carrier, sharing):
+  carrier_path = tmp_path / "carrier"
+  if carrier is not None:
+    carrier_path.write_text(carrier)
+  watch = SharedRadioWatch(lambda *a, **k: None, counter=tmp_path / "carrier_changes", carrier=carrier_path)
+  assert watch.sharing() == sharing
+  assert not watch.recent()  # no change happened, so only sharing grants the grace
+
+
 def test_watch_without_the_counter_never_reports(tmp_path):
   watch = SharedRadioWatch(lambda *a, **k: None, interval=0.01, counter=tmp_path / "missing").start()
   try:
@@ -112,7 +189,36 @@ def test_watch_without_the_counter_never_reports(tmp_path):
     watch.stop()
 
 
-def test_notice_is_shown_once_and_only_while_fresh(tmp_path):
+def test_watch_continues_after_hold_failure(tmp_path):
+  counter, carrier = tmp_path / 'carrier_changes', tmp_path / 'carrier'
+  counter.write_text('1\n')
+  carrier.write_text('0\n')
+  calls, logged = [], []
+
+  def fail_hold():
+    calls.append(True)
+    raise RuntimeError('lease failed')
+
+  watch = SharedRadioWatch(lambda name, **data: logged.append((name, data)), interval=0.01,
+                           counter=counter, carrier=carrier, on_down=fail_hold).start()
+  try:
+    time.sleep(0.05)
+    update_carrier_count(counter, '2\n')
+    deadline = time.monotonic() + 2
+    while len(calls) < 1:
+      assert time.monotonic() < deadline
+      time.sleep(0.01)
+    update_carrier_count(counter, '3\n')
+    while len(calls) < 2:
+      assert time.monotonic() < deadline
+      time.sleep(0.01)
+    assert [name for name, _ in logged].count('other_wifi_hold_failed') == 2
+  finally:
+    watch.stop()
+
+
+def test_notice_is_shown_once_and_only_while_fresh(tmp_path, monkeypatch):
+  monkeypatch.setattr(reconnect_notice.identity_store, "boot_id", lambda: "current")  # no /proc off device
   path = tmp_path / "notice.json"
   reconnect_notice.write("Reconnected", path, now=1000.0)
   assert reconnect_notice.take(path, now=1010.0) == "Reconnected"

@@ -1,9 +1,32 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from math import isfinite
 from opendbc.car import structs
-from opendbc.car.ford.aol import qualified, AOL_WORDS, MANUAL, temporary_restriction, aol_safety_config, profile_word
+from opendbc.car.ford.aol import qualified as qualify_config
+from opendbc.car.ford.aol import AOL_WORDS, MANUAL, temporary_restriction, aol_safety_config, profile_word
 from openpilot.starpilot.aol.intent import AolCardIntent, AOL_TOGGLE
 from openpilot.starpilot.aol.policy import AolVehiclePolicy
+
+
+_cycle_qualification: ContextVar[tuple[object, bool] | None] = ContextVar('ford_cycle_qualification', default=None)
+
+
+@contextmanager
+def qualification_cycle(cp):
+  """Share the finalized Ford configuration check within one Card tick."""
+  token = _cycle_qualification.set((cp, qualify_config(cp, marked_only=True)))
+  try:
+    yield
+  finally:
+    _cycle_qualification.reset(token)
+
+
+def qualified(cp, *, marked_only=False):
+  cycle = _cycle_qualification.get()
+  if cycle is not None and cycle[0] is cp and (marked_only or cycle[1]):
+    return cycle[1]
+  return qualify_config(cp, marked_only=marked_only)
 
 
 def policy_for(cp):
@@ -13,6 +36,12 @@ def policy_for(cp):
                             explicit_latch=True, alternative_experience_addition=32,
                             safety_param_addition=MANUAL if cp.transmissionType == structs.CarParams.TransmissionType.manual else 0)
   return AolVehiclePolicy()
+
+
+
+def stock_conventional_cruise_supported(cp):
+  """The marked stock-cruise AOL profile does not require adaptive speed control."""
+  return not cp.openpilotLongitudinalControl and qualified(cp, marked_only=True)
 
 
 def native_profile_supported(model, param):
@@ -25,6 +54,49 @@ def native_accepts_cp(cp, model, param):
 
 def native_latch_rejected(cp, native):
   return qualified(cp, marked_only=True) and native.requestedLateral and not native.lateralAllowed
+
+
+def awaiting_initial_request(cp, cs, sm, native, feedback, intent, *, now_ns, producer):
+  """Retain startup intent while request and first-grant receipts catch up."""
+  from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS, current_axis
+  from openpilot.starpilot.aol.transport_pause import _healthy_transport_native, cp_identity
+  try:
+    axis = current_axis(sm, now_ns=now_ns)
+    if (not qualified(cp, marked_only=True) or not intent.allowed_latch or intent.pause_lateral or
+        feedback.ever_lateral_active or feedback.failed or feedback.paused or feedback.pending_event or
+        feedback.cp != cp_identity(cp) or
+        not cs.canValid or cs.canTimeout or cs.steerFaultTemporary or cs.steerFaultPermanent or
+        cs.accFaulted or cs.vehicleSensorsInvalid or cs.steeringDisengage or cs.doorOpen or cs.seatbeltUnlatched or
+        cs.brakePressed or cs.regenBraking or not cs.cruiseState.available or
+        cs.gearShifter != structs.CarState.GearShifter.drive or
+        axis is None or str(axis.faultReason) != 'none' or not axis.sessionId or
+        cs.buttonEvents or axis.sequence <= 0 or axis.sequence < feedback.sequence or
+        axis.observedMonoTime != int(sm.logMonoTime['aolAxisState']) or
+        axis.validUntilMonoTime != axis.observedMonoTime + AXIS_MAX_AGE_NS or
+        axis.faultSessionId != axis.sessionId or axis.sessionId != feedback.session or
+        not producer or axis.intentProducerSessionId != producer or
+        feedback.signature is None or feedback.signature[14:16] != (producer, int(axis.intentIntegrityEpoch)) or
+        axis.sourceCarStateMonoTime < feedback.signature[8] or axis.observedMonoTime < feedback.signature[2] or
+        not 0 < axis.sourceCarStateMonoTime <= axis.observedMonoTime <= now_ns or
+        now_ns - axis.sourceCarStateMonoTime > AXIS_MAX_AGE_NS or
+        axis.lateralActive or
+        native is None or native.axisSessionId != axis.sessionId or not native.pandaInventory or
+        bool(native.requestedLateral) != bool(native.lateralAllowed) or
+        native.lateralAllowed and (axis.desiredLateral or native.observedMonoTime <= axis.observedMonoTime) or
+        _healthy_transport_native(sm, cp, cs, str(axis.sessionId), now_ns, native,
+                                  require_longitudinal=not cs.gasPressed) is None or
+        feedback.healthy_inventory != (native.pandaSerial, tuple(p.hardwareSerial for p in native.pandaInventory))):
+      return False
+    state = sm['selfdriveState']
+    state_ns = int(sm.logMonoTime['selfdriveState'])
+    event_ns = int(sm.logMonoTime['onroadEvents'])
+    return bool(sm.seen['selfdriveState'] and sm.valid['selfdriveState'] and sm.alive['selfdriveState'] and
+      state.enabled and state.active and 0 < state_ns <= now_ns and now_ns - state_ns <= AXIS_MAX_AGE_NS and
+      sm.seen['onroadEvents'] and sm.valid['onroadEvents'] and sm.alive['onroadEvents'] and
+      0 < axis.faultEventMonoTime <= event_ns <= now_ns and now_ns - event_ns <= 1_500_000_000 and
+      not any(e.immediateDisable or e.softDisable or e.userDisable for e in sm['onroadEvents']))
+  except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+    return False
 
 
 def ordinary_axis_request_allowed(cp, cs):
@@ -98,10 +170,10 @@ class FordCardIntent(AolCardIntent):
       super()._arm_from_full_engagement(CS, source_ns=source_ns)
 
   def update(self, CS, **kwargs):
-    state = structs.CarState(**CS.to_dict())
-    events = [structs.CarState.ButtonEvent(**event.to_dict()) for event in CS.buttonEvents]
-    available = bool(state.cruiseState.available)
-    healthy = state.canValid and not state.canTimeout
+    events = list(CS.buttonEvents)
+    original_count = len(events)
+    available = bool(CS.cruiseState.available)
+    healthy = CS.canValid and not CS.canTimeout
     now_ns = kwargs.get('now_ns', 0)
     pending_ns, self.main_pending_ns = self.main_pending_ns, 0
     prior_idle_ok, self.main_idle_transition_qualified = self.main_idle_transition_qualified, False
@@ -111,14 +183,14 @@ class FordCardIntent(AolCardIntent):
         events.append(structs.CarState.ButtonEvent(type=structs.CarState.ButtonEvent.Type.mainCruise, pressed=False))
         self.main_pulse = False
       if (pending_ns and 0 < now_ns - pending_ns <= 30_000_000 and available and
-          self.settings.enabled and not cancelled and not state.steerFaultPermanent and not state.accFaulted):
+          self.settings.enabled and not cancelled and not CS.steerFaultPermanent and not CS.accFaulted):
         events.append(structs.CarState.ButtonEvent(type=structs.CarState.ButtonEvent.Type.mainCruise, pressed=True))
         self.main_pulse = True
       if not self.main_seen or available != self.main_available:
         if not available:
           self.main_neutral = True
         elif (self.main_neutral and not cancelled and self.settings.enabled and
-              not state.steerFaultPermanent and not state.accFaulted and
+              not CS.steerFaultPermanent and not CS.accFaulted and
               (kwargs.get('fault_active') is not True or prior_idle_ok)):
           if now_ns > 0:
             # Let the prior MAIN-off response clear before this synthetic pulse.
@@ -132,15 +204,17 @@ class FordCardIntent(AolCardIntent):
       self.main_available = available
     if self.auto_main and not available:
       self.allowed_latch = False
-    if not any(self.settings.cancel_actions):
-      # Unassigned CANCEL belongs to cruise. Keep it in the published CarState
-      # and ordinary event path, but it is not a separate lateral toggle.
-      events = [event for event in events if event.type != structs.CarState.ButtonEvent.Type.cancel]
-    state.buttonEvents = events
+    remove_cancel = cancelled and not any(self.settings.cancel_actions)
+    if remove_cancel or len(events) != original_count:
+      # Only this intent consumer sees synthesized MAIN and unassigned Cancel filtering.
+      state = structs.CarState(**CS.to_dict())
+      state.buttonEvents = [structs.CarState.ButtonEvent(**event.to_dict()) for event in events
+                            if not remove_cancel or event.type != structs.CarState.ButtonEvent.Type.cancel]
+      CS = state.as_reader()
     if self.auto_main and self.main_pulse:
       # Automatic MAIN-on arms AOL even if ordinary cruise engaged first.
       kwargs['standard_enabled'] = False
-    super().update(state.as_reader(), **kwargs)
+    super().update(CS, **kwargs)
 
 
 def create_intent(cp, settings):

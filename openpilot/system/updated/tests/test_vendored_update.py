@@ -21,7 +21,6 @@ from unittest.mock import Mock, patch
 
 
 from openpilot.common.vendor_manifest import DEPENDENCIES
-from openpilot.starpilot.software.auto_install import InstallSettings
 
 BRANCH = "test-vendored"
 
@@ -30,8 +29,9 @@ class MemoryParams:
   def __init__(self):
     self.values = {"UpdaterTargetBranch": BRANCH}
 
-  def get(self, key):
-    return self.values.get(key)
+  def get(self, key, return_default=False):
+    default = 0 if return_default and key in ("UptimeOnroad", "RouteCount", "LastUpdateUptimeOnroad", "LastUpdateRouteCount") else None
+    return self.values.get(key, default)
 
   def get_bool(self, key):
     return bool(self.values.get(key))
@@ -40,6 +40,9 @@ class MemoryParams:
     self.values[key] = value
 
   put_bool = put
+
+  def remove(self, key):
+    self.values.pop(key, None)
 
 
 def load_updater():
@@ -105,6 +108,7 @@ class TestVendoredUpdate(unittest.TestCase):
     self.git(self.merged, "config", "fetch.recurseSubmodules", "true")
 
     self.updated = load_updater()
+    self.updated.TRUSTED_LEGACY_RELEASES = {}
     self.updated.OVERLAY_MERGED = str(self.merged)
     self.updated.METADATA_ROOT = self.root / 'metadata.git'
     self.updated.FINALIZED = str(self.finalized)
@@ -126,7 +130,7 @@ class TestVendoredUpdate(unittest.TestCase):
       return real_run(command, cwd, **kwargs)
 
     self.updated.run = bounded_run
-    self.updater = self.updated.Updater(install_settings=InstallSettings(self.root / 'install-settings'))
+    self.updater = self.updated.Updater()
     self.addCleanup(self.updater.close)
 
   @staticmethod
@@ -158,6 +162,55 @@ class TestVendoredUpdate(unittest.TestCase):
     self.updated.handle_agnos_update.assert_not_called()
     self.assertFalse(self.updater.params.values["UpdateAvailable"])
 
+  def test_emergency_fetch_restores_official_origin_in_finalized_tree(self):
+    from openpilot.starpilot.software.update_sources import GITHUB
+
+    installed = self.root / "installed"
+    self.git(self.root, "clone", "--no-local", str(self.merged), str(installed))
+    self.git(installed, "remote", "set-url", "origin", GITHUB)
+    self.updated.BASEDIR = str(installed)
+    (self.source / "version.txt").write_text("standby update")
+    target = self.commit_source("Update from standby")
+    self.updater._branches_checked = True
+    self.updater._checked_branch = BRANCH
+    self.updater.branches = {BRANCH: target}
+    self.updater._update_source = self.source.as_uri()
+    self.updater._require_forward_update = True
+
+    self.assertTrue(self.updater.fetch_update())
+    self.assertEqual(self.git(self.finalized, "rev-parse", "HEAD"), target)
+    self.assertEqual(self.git(self.finalized, "remote", "get-url", "origin"), GITHUB)
+    self.assertEqual(self.git(installed, "rev-parse", "HEAD"), self.initial_commit)
+
+  def test_update_descriptions_use_each_checkouts_starpilot_version(self):
+    installed = self.root / "installed"
+    self.git(self.root, "clone", "--no-local", str(self.merged), str(installed))
+    self.git(self.root, "clone", "--no-local", str(self.merged), str(self.finalized))
+    self.updated.BASEDIR = str(installed)
+
+    for root, version in ((installed, "7.0.2"), (self.finalized, "7.0.1")):
+      upstream = root / "openpilot/common/version.h"
+      upstream.parent.mkdir(parents=True, exist_ok=True)
+      upstream.write_text('#define COMMA_VERSION "0.11.3"\n')
+      label = root / "openpilot/starpilot/ui/brand.py"
+      label.parent.mkdir(parents=True, exist_ok=True)
+      label.write_text(f'DISPLAY_VERSION = "{version}"\n')
+
+    self.updater.set_params(False, 0, None)
+    self.assertEqual(self.updater.params.values["UpdaterCurrentDescription"].split(" / ")[0], "7.0.2")
+    self.assertEqual(self.updater.params.values["UpdaterNewDescription"].split(" / ")[0], "7.0.1")
+
+    (self.finalized / "openpilot/starpilot/ui/brand.py").unlink()
+    legacy = self.finalized / "selfdrive/ui/lib/starpilot_version.py"
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_text('STARPILOT_DISPLAY_VERSION = "6.7.9"\n')
+    self.updater.set_params(False, 0, None)
+    self.assertEqual(self.updater.params.values["UpdaterNewDescription"].split(" / ")[0], "6.7.9")
+
+    legacy.unlink()
+    self.updater.set_params(False, 0, None)
+    self.assertEqual(self.updater.params.values["UpdaterNewDescription"].split(" / ")[0], "")
+
   def test_automatic_update_uses_fast_path_and_only_falls_back_on_incompatibility(self):
     fast_update = importlib.import_module("openpilot.starpilot.software.fast_update")
     for error in (None, self.updated.FastUpdateIncompatible("AGNOS changed"), self.updated.FastUpdateError("Tracked edits")):
@@ -173,7 +226,7 @@ class TestVendoredUpdate(unittest.TestCase):
          patch.object(self.updater, "normal_update") as normal:
       with self.assertRaises(self.updated.FastUpdateIncompatible):
         self.updater.fast_update(BRANCH, self.initial_commit)
-      normal.assert_not_called()  # Explicit fast/rollback/version operations keep their contract.
+      normal.assert_not_called()  # Explicit fast operations keep their contract.
 
   @patch('openpilot.starpilot.drive_state.evidence.PhysicalSource', return_value=Mock(update_ready=Mock(return_value=True)))
   def test_download_selected_version_stages_exact_commit_without_installing(self, _physical):
@@ -205,6 +258,181 @@ class TestVendoredUpdate(unittest.TestCase):
     self.assertEqual(self.git(self.merged, 'rev-parse', 'HEAD'), self.initial_commit)
     self.assertFalse(self.updater.params.get_bool('DoReboot'))
 
+  def make_legacy_release(self, branch='StarPilot'):
+    self.git(self.source, 'checkout', '-b', branch)
+    (self.source / 'upstream-sync.json').unlink()
+    files = {'prebuilt': '', 'launch_env.sh': 'export AGNOS_VERSION="19.8.1"\nexport AGNOS_ACCEPTED_VERSIONS="19.8.1 20.2.1"\n',
+             'launch_openpilot.sh': '#!/bin/sh\n', 'launch_chffrplus.sh': '#!/bin/sh\n',
+             'selfdrive/ui/lib/starpilot_version.py': 'STARPILOT_DISPLAY_VERSION = "6.7.9"\n',
+             'selfdrive/car/card.py': 'pass\n', 'selfdrive/modeld/modeld.py': 'pass\n'}
+    for name, content in files.items():
+      path = self.source / name
+      path.parent.mkdir(parents=True, exist_ok=True)
+      path.write_text(content)
+      if name in ('launch_openpilot.sh', 'launch_chffrplus.sh'):
+        path.chmod(0o755)
+    target = self.commit_source('Legacy prebuilt release')
+    self.updated.TRUSTED_LEGACY_RELEASES[branch] = frozenset({target})
+    return target
+
+  @patch('openpilot.starpilot.drive_state.evidence.PhysicalSource', return_value=Mock(update_ready=Mock(return_value=True)))
+  def test_download_legacy_starpilot_stages_without_reboot_or_flashing(self, _physical):
+    installed = self.root / 'installed'
+    self.git(self.root, 'clone', '--no-local', str(self.merged), str(installed))
+    self.updated.BASEDIR = str(installed)
+    self.git(installed, 'remote', 'set-url', 'origin', str(self.source))
+    target = self.make_legacy_release()
+    self.updated.AGNOS = True
+    self.updated.HARDWARE.get_os_version.return_value = '20.2.1'
+    with patch.object(self.updater, 'set_params'):
+      self.assertEqual(self.updater.fast_update('StarPilot', self.initial_commit, target, download_only=True), 'downloaded')
+    self.assertEqual(self.git(installed, 'rev-parse', 'HEAD'), self.initial_commit)
+    self.assertEqual(self.git(self.finalized, 'rev-parse', 'HEAD'), target)
+    self.assertTrue(self.updater.update_ready)
+    self.assertFalse(self.updater.params.get_bool('DoReboot'))
+    self.updated.handle_agnos_update.assert_not_called()
+    self.updated.HARDWARE.get_os_version.return_value = 'unverified'
+    with self.assertRaises(self.updated.FastUpdateIncompatible):
+      self.updated.validate_update_revision(str(self.finalized), 'HEAD', 'StarPilot')
+    self.updater.params.put('UpdaterState', 'idle')
+    self.updater.params.put_bool('IsOffroad', True)
+    self.updater.begin_operation('download-version', 'StarPilot', target)
+    self.updater.finish_operation()
+    self.assertFalse(self.updater.maybe_restart())
+    self.assertFalse(self.updater.params.get_bool('DoReboot'))
+
+  def test_legacy_wrong_os_or_incomplete_release_rejected_before_checkout(self):
+    target = self.make_legacy_release()
+    self.updater.params.put('UpdaterTargetBranch', 'StarPilot')
+    self.updated.HARDWARE.get_os_version.return_value = 'wrong'
+    with self.assertRaises(self.updated.FastUpdateIncompatible):
+      self.updater.fetch_update()
+    self.assertEqual(self.git(self.merged, 'rev-parse', 'HEAD'), self.initial_commit)
+    self.assertFalse(any(command[:2] == ['git', 'checkout'] for command in self.commands))
+    self.assertFalse((self.finalized / '.overlay_consistent').exists())
+    self.updated.HARDWARE.get_os_version.return_value = '19.8.1'
+    (self.source / 'prebuilt').unlink()
+    incomplete = self.commit_source('Incomplete legacy release')
+    self.updated.TRUSTED_LEGACY_RELEASES['StarPilot'] = frozenset({incomplete})
+    self.updater._branches_checked = False
+    with self.assertRaises(self.updated.FastUpdateIncompatible):
+      self.updater.fetch_update()
+    self.assertFalse((self.finalized / '.overlay_consistent').exists())
+    self.assertNotEqual(target, self.git(self.source, 'rev-parse', 'HEAD'))
+
+  def test_legacy_exception_does_not_accept_other_branch_or_malformed_manifest(self):
+    target = self.make_legacy_release()
+    self.updated.HARDWARE.get_os_version.return_value = '19.8.1'
+    with self.assertRaises(ValueError):
+      self.updated.validate_update_revision(str(self.source), target, 'other')
+    (self.source / 'upstream-sync.json').write_text('{}')
+    target = self.commit_source('Invalid modern manifest')
+    with self.assertRaises(ValueError):
+      self.updated.validate_update_revision(str(self.source), target, 'StarPilot')
+
+  def test_legacy_return_rejects_gitlinks_and_submodules(self):
+    self.make_legacy_release()
+    self.updated.HARDWARE.get_os_version.return_value = '19.8.1'
+    self.git(self.source, 'update-index', '--add', '--cacheinfo', f'160000,{self.initial_commit},unsafe')
+    self.git(self.source, 'commit', '-m', 'Invalid legacy gitlink')
+    self.updated.TRUSTED_LEGACY_RELEASES['StarPilot'] = frozenset({self.git(self.source, 'rev-parse', 'HEAD')})
+    with self.assertRaises(self.updated.FastUpdateIncompatible):
+      self.updated.validate_update_revision(str(self.source), 'HEAD', 'StarPilot')
+    self.git(self.source, 'rm', '--cached', 'unsafe')
+    (self.source / '.gitmodules').write_text('[submodule "unsafe"]\npath = unsafe\n')
+    self.commit_source('Invalid legacy submodule metadata')
+    self.updated.TRUSTED_LEGACY_RELEASES['StarPilot'] = frozenset({self.git(self.source, 'rev-parse', 'HEAD')})
+    with self.assertRaises(self.updated.FastUpdateIncompatible):
+      self.updated.validate_update_revision(str(self.source), 'HEAD', 'StarPilot')
+
+  def test_untrusted_legacy_commit_is_rejected_even_if_it_looks_complete(self):
+    target = self.make_legacy_release()
+    self.updated.TRUSTED_LEGACY_RELEASES.clear()
+    self.updated.HARDWARE.get_os_version.return_value = '19.8.1'
+    with self.assertRaises(ValueError):
+      self.updated.validate_update_revision(str(self.source), target, 'StarPilot')
+    audited = load_updater().TRUSTED_LEGACY_RELEASES
+    self.assertEqual(audited, {
+      'StarPilot': frozenset({'c2e5e469ee8fefc3cffb514dc2e1a1fb82a421d6', '0b2061df8d2a931feaf34943e3460510d160f99e'}),
+      'stable': frozenset({'0b2061df8d2a931feaf34943e3460510d160f99e'}),
+    })
+
+  def test_reserved_readiness_marker_rejected_in_modern_and_legacy_trees(self):
+    for kind in ('modern-file', 'modern-symlink', 'legacy-file', 'legacy-symlink'):
+      with self.subTest(kind=kind):
+        if kind.startswith('legacy') and self.git(self.source, 'branch', '--show-current') != 'StarPilot':
+          self.make_legacy_release()
+          self.updated.HARDWARE.get_os_version.return_value = '19.8.1'
+        marker = self.source / '.overlay_consistent'
+        if kind.endswith('symlink'):
+          marker.symlink_to('prebuilt')
+        else:
+          marker.write_text('premature')
+        target = self.commit_source(kind)
+        branch = 'StarPilot' if kind.startswith('legacy') else BRANCH
+        self.updated.TRUSTED_LEGACY_RELEASES[branch] = frozenset({target})
+        with self.assertRaisesRegex(ValueError, 'reserved update readiness'):
+          self.updated.validate_update_revision(str(self.source), target, branch)
+        marker.unlink()
+        self.commit_source('Remove marker')
+
+  def test_copy_interruption_never_copies_an_untracked_readiness_marker(self):
+    marker = self.merged / '.overlay_consistent'
+    marker.symlink_to('panda/README.md')
+    original_copy = shutil.copy2
+    def fail_during_copy(src, dst, *args, **kwargs):
+      if Path(src).name == 'README.md':
+        raise OSError('interrupted copy')
+      return original_copy(src, dst, *args, **kwargs)
+    with patch.object(self.updated.shutil, 'copy2', side_effect=fail_during_copy):
+      with self.assertRaises(shutil.Error):
+        self.updated.finalize_update()
+    ready = self.finalized / '.overlay_consistent'
+    self.assertFalse(ready.exists())
+    self.assertFalse(ready.is_symlink())
+
+  def test_manual_check_updates_available_commits_without_downloading(self):
+    (self.source / 'new.txt').write_text('available')
+    latest = self.commit_source('New update')
+    self.updater.wake_automatic = Mock()
+    helper = self.updated.WaitTimeHelper.__new__(self.updated.WaitTimeHelper)
+    helper.metadata = self.updater.request_check
+    helper._control_request('check')
+    worker = self.updater._check_thread
+    if worker is not None:
+      worker.join(timeout=5)
+    self.assertEqual(self.updater.branches[BRANCH], latest)
+    self.assertTrue(self.updater.params.get_bool('UpdaterFetchAvailable'))
+    self.updater.wake_automatic.assert_not_called()
+    self.updated.init_overlay.assert_not_called()
+
+  def test_download_refreshes_metadata_even_when_recent_check_is_cached(self):
+    installed = self.root / 'installed'
+    self.git(self.root, 'clone', '--no-local', str(self.merged), str(installed))
+    self.git(installed, 'remote', 'set-url', 'origin', str(self.source))
+    self.updated.BASEDIR = str(installed)
+    (self.source / 'version.txt').write_text('first')
+    stale = self.commit_source('Previously checked version')
+    self.updater.check_for_update()
+    self.assertEqual(self.updater.branches[BRANCH], stale)
+    (self.source / 'version.txt').write_text('latest')
+    latest = self.commit_source('New version after metadata check')
+    self.updated.LOCK_FILE = str(self.root / 'lock')
+    self.updated.STAGING_ROOT = str(self.root / 'staging')
+    self.updated.OVERLAY_INIT = self.root / 'overlay-init'
+    helper = Mock()
+    helper.current_request.return_value = (self.updated.UserRequest.FETCH, 1, None)
+    helper.finish_request.return_value = True
+    helper.sleep.side_effect = RuntimeError('test loop finished')
+    with patch.object(self.updated, 'Updater', return_value=self.updater), \
+         patch.object(self.updated, 'Params', return_value=self.updater.params), \
+         patch.object(self.updated, 'WaitTimeHelper', return_value=helper), \
+         patch.object(self.updater, 'set_params'), self.assertRaisesRegex(RuntimeError, 'test loop finished'):
+      self.updated.main()
+    self.assertEqual(self.git(self.finalized, 'rev-parse', 'HEAD'), latest)
+    self.assertEqual(self.git(installed, 'rev-parse', 'HEAD'), self.initial_commit)
+    self.assertFalse(self.updater.params.get_bool('DoReboot'))
+
   def test_metadata_refresh_does_not_wake_background_but_check_does(self):
     (self.source / 'new.txt').write_text('available')
     self.commit_source('New update')
@@ -222,35 +450,27 @@ class TestVendoredUpdate(unittest.TestCase):
         worker.join(timeout=5)
     self.updater.wake_automatic.assert_called_once_with()
 
-  def test_scheduled_install_requires_clock_idle_and_fresh_offroad_evidence(self):
+  def test_completed_download_restarts_without_schedule_but_requires_fresh_offroad_evidence(self):
     installed = self.root / 'installed'
     self.git(self.root, 'clone', '--no-local', str(self.merged), str(installed))
     self.updated.BASEDIR = str(installed)
     self.git(installed, 'remote', 'set-url', 'origin', str(self.source))
-    (self.source / 'scheduled.txt').write_text('prepared')
-    self.commit_source('Prepared update for scheduling')
+    (self.source / 'ready.txt').write_text('prepared')
+    self.commit_source('Prepared update for automatic restart')
+    self.updater.begin_operation('download', BRANCH, None)
     self.assertTrue(self.updater.fetch_update())
+    self.updater.finish_operation()
     self.updater.params.put('UpdaterState', 'idle')
     self.updater.params.put_bool('IsOffroad', True)
-    settings = self.updater.install_settings
-    current = settings.read()
-    assert current is not None
-    settings.save(True, '* * * * *', current['revision'], lambda: True)
     physical = Mock(update_ready=Mock(return_value=True))
-    with patch('openpilot.starpilot.drive_state.evidence.PhysicalSource', return_value=physical), \
-         patch.object(self.updated, 'system_time_valid', return_value=False):
-      self.assertFalse(self.updater.maybe_install())
-    with patch('openpilot.starpilot.drive_state.evidence.PhysicalSource', return_value=physical), \
-         patch.object(self.updated, 'system_time_valid', return_value=True):
-      self.assertFalse(self.updater.maybe_install(lambda: False))
+    with patch('openpilot.starpilot.drive_state.evidence.PhysicalSource', return_value=physical):
+      self.assertFalse(self.updater.maybe_restart(lambda: False))
       self.updater.params.put_bool('IsOffroad', False)
-      self.assertFalse(self.updater.maybe_install())
-      self.assertFalse(self.updater.params.get_bool('DoReboot'))
+      self.assertFalse(self.updater.maybe_restart())
       physical.update_ready.assert_not_called()
       self.updater.params.put_bool('IsOffroad', True)
-      self.assertTrue(self.updater.maybe_install())
+      self.assertTrue(self.updater.maybe_restart())
     self.assertTrue(self.updater.params.get_bool('DoReboot'))
-    self.assertEqual(self.git(installed, 'rev-parse', 'HEAD'), self.initial_commit)
     self.assertEqual(physical.update_ready.call_count, 2)
 
   def test_normal_fallback_stages_flashes_and_requests_reboot_with_fresh_parked_state(self):
@@ -270,6 +490,28 @@ class TestVendoredUpdate(unittest.TestCase):
     self.assertTrue(self.updater.params.values["DoReboot"])
     self.assertTrue(self.updater.params.values["UpdateAvailable"])
     progress.assert_called_with("rebooting", "Update installed. Restarting device.")
+
+  @patch('openpilot.starpilot.drive_state.evidence.PhysicalSource', return_value=Mock(update_ready=Mock(return_value=True)))
+  def test_selected_version_falls_back_to_full_update_without_installing_branch_head(self, _physical):
+    installed = self.root / "installed"
+    self.git(self.root, "clone", "--no-local", str(self.merged), str(installed))
+    self.updated.BASEDIR = str(installed)
+    self.git(installed, 'remote', 'set-url', 'origin', str(self.source))
+    (self.source / "panda/README.md").write_text("Selected OS update")
+    selected = self.commit_source("Selected version")
+    (self.source / "panda/README.md").write_text("Newer branch head")
+    self.commit_source("Newer version")
+    self.updated.AGNOS = True
+    from openpilot.starpilot.software.fast_update import FastUpdateIncompatible
+    with patch('openpilot.starpilot.software.fast_update.fast_update', side_effect=FastUpdateIncompatible('OS update required')):
+      self.assertEqual(self.updater.fast_update(BRANCH, self.initial_commit, selected), 'reboot-requested')
+    self.assertEqual(self.git(self.finalized, 'rev-parse', 'HEAD'), selected)
+    self.assertEqual(self.git(installed, 'rev-parse', 'HEAD'), self.initial_commit)
+    self.assertTrue(self.updater.params.values['DoReboot'])
+    callback = self.updated.handle_agnos_update.call_args.kwargs['progress']
+    callback('Downloading and writing AGNOS system', 37)
+    self.assertEqual(self.updater.params.values['UpdaterFastState']['stage'], 'agnos')
+    self.assertEqual(self.updater.params.values['UpdaterFastState']['percent'], 37)
 
   def test_normal_fallback_never_reboots_after_parked_authority_is_lost(self):
     installed = self.root / "installed"

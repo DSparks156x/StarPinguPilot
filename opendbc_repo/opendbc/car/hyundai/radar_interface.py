@@ -5,6 +5,7 @@ from opendbc.can import CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import RadarInterfaceBase
+from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import (CAR, DBC, HyundaiFlags, HYUNDAI_MRR35_RADAR_DBC, HYUNDAI_MRR30_RADAR_DBC,
                                         HYUNDAI_GV70_RADAR_DBC, HYUNDAI_G90_RADAR_DBC, is_blended)
 
@@ -132,11 +133,12 @@ def radar_dbc(CP):
 
 
 def radar_bus(CP) -> int:
+  offset = CanBus(CP).offset if CP.flags & HyundaiFlags.CANFD else 0
   # Frozen Ioniq 6 camera-SCC wiring exposes the MRR35 object bank on bus 1;
   # its LKA/HDA-II wiring and the other MRR35 cars expose it on bus 0.
   if CP.carFingerprint == CAR.HYUNDAI_IONIQ_6 and CP.flags & HyundaiFlags.CANFD_CAMERA_SCC:
-    return 1
-  return 0
+    return offset + 1
+  return offset
 
 # POC for parsing corner radars: https://github.com/commaai/openpilot/pull/24221/
 
@@ -159,6 +161,11 @@ def get_radar_can_parser(CP):
   # MRR35 publishes many unused/unknown fields in each object packet. Decode
   # the four consumed track fields, retaining parser integrity fields automatically.
   selected = ({name: ('STATE', 'LONG_DIST', 'LAT_DIST', 'REL_SPEED') for name, _ in messages} if mrr35 else None)
+  if mrr30 or gv70:
+    track_fields = tuple(f'{slot}_{field}' for slot in (1, 2) for field in ('STATE', 'LONG_DIST', 'LAT_DIST', 'REL_SPEED'))
+    selected = {name: track_fields for name, _ in messages}
+  elif g90 or radar_dbc(CP) == "hyundai_kia_mando_front_radar_generated":
+    selected = {name: ('STATE', 'AZIMUTH', 'LONG_DIST', 'REL_SPEED') for name, _ in messages}
   return CANParser(radar_dbc(CP), messages, radar_bus(CP) if mrr35 or mrr30 or gv70 else 1, signals=selected)
 
 
@@ -355,20 +362,26 @@ class RadarInterface(RadarInterfaceBase):
           self.pts.pop(addr, None)
           continue
 
-      if addr not in self.pts:
-        self.pts[addr] = structs.RadarData.RadarPoint()
-        self.pts[addr].trackId = self.track_id
+      point = self.pts.get(addr)
+      if msg['STATE'] not in (3, 4):
+        if point is None:
+          # Retain the original ID sequence without constructing an empty track.
+          self.track_id += 1
+        else:
+          del self.pts[addr]
+        continue
+
+      if point is None:
+        point = structs.RadarData.RadarPoint()
+        point.trackId = self.track_id
+        self.pts[addr] = point
         self.track_id += 1
 
-      valid = msg['STATE'] in (3, 4)
-      if valid:
-        azimuth = math.radians(msg['AZIMUTH'])
-        self.pts[addr].dRel = math.cos(azimuth) * msg['LONG_DIST']
-        self.pts[addr].yRel = 0.5 * -math.sin(azimuth) * msg['LONG_DIST']
-        self.pts[addr].vRel = msg['REL_SPEED']
-
-      else:
-        del self.pts[addr]
+      azimuth = math.radians(msg['AZIMUTH'])
+      distance = msg['LONG_DIST']
+      point.dRel = math.cos(azimuth) * distance
+      point.yRel = 0.5 * -math.sin(azimuth) * distance
+      point.vRel = msg['REL_SPEED']
 
     ret.points = list(self.pts.values())
     return ret

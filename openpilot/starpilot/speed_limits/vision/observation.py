@@ -13,16 +13,22 @@ MAX_FRAME_AGE_NS = 250_000_000
 # Bound sign-processing latency independently of raw camera admission.
 MAX_RESULT_AGE_NS = 2_000_000_000
 MAX_PAIR_SKEW_NS = 5_000_000
-MODEL_ID = "82408b68c79c269296f0af942130c5383cace4ee06c78e2a4690e8488720116a:07c6696e530eb940d2757d5849b4bc0f1d785cda704e5296e18c0a94959f30a5"
+MODEL_ID = 'c34313e263787b3e8759331a2049a8575b6983ad933646566153d0973c4294bd:6e3c599951a62a4dd843953f06052c37c1f11705e32773ef7f2aa5ff4c3ce0ab'
 
 
 def clock_pair_ns() -> tuple[int, int] | None:
-  """Sample MONOTONIC around BOOTTIME; reject an interrupted sample."""
-  before = time.monotonic_ns()
-  boot_clock = getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)
-  boot = time.clock_gettime_ns(boot_clock)
-  after = time.monotonic_ns()
-  return ((before + after) // 2, boot) if 0 <= after - before <= MAX_PAIR_SKEW_NS else None
+  """Sample MONOTONIC around BOOTTIME; retry one overlong sampling window."""
+  for _ in range(2):
+    before = time.monotonic_ns()
+    boot_clock = getattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC)
+    boot = time.clock_gettime_ns(boot_clock)
+    after = time.monotonic_ns()
+    elapsed = after - before
+    if 0 <= elapsed <= MAX_PAIR_SKEW_NS:
+      return (before + after) // 2, boot
+    if elapsed < 0:
+      return None
+  return None
 
 
 def vision_observation(event, *, receipt_mono_ns: int, now_mono_ns: int, now_boot_ns: int,

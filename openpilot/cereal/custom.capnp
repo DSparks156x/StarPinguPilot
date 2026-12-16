@@ -87,6 +87,12 @@ struct StarPilotCarControl @0x81c2f05a394cf4af {
       distanceMeters @3 :Float32;
       remainingDistanceMeters @4 :Float32;
       remainingDurationSeconds @5 :Float32;
+      lanes @6 :List(Lane);
+    }
+    struct Lane {
+      active @0 :Bool;
+      directions @1 :List(Text);
+      activeDirection @2 :Text;
     }
     version @12 :UInt16;
   }
@@ -101,6 +107,8 @@ struct StarPilotCarControl @0x81c2f05a394cf4af {
     safetyModel @3 :UInt16;
     safetyParam @4 :UInt16;
     lateralOffset @5 :Float32;
+    upsideDown @6 :Bool;  # NAPRadarUpsideDown; absent in older records = false
+    ignoreHwFail @7 :Bool;  # Ignore Radar Hardware Fault; absent in older records = false
   }
 
   struct PreapPedalStartup {
@@ -216,14 +224,19 @@ struct StarPilotCarState @0xf35cc4560bbf6ec2 {
   feedbackPublication @37 :FeedbackPublication;
   steeringLimitInfo @39 :StarPilotCarControl.SteeringLimitInfo;
   toyotaCruise @38 :ToyotaCruise;
+  gmRegenGear @40 :Bool;
+  toyotaDashGap @41 :UInt8;  # 0 unavailable, 1 far, 2 medium, 3 close
+  toyotaRadarBrakeHold @42 :Bool;  # paired carState is in the brake-only Prius radar hold
+  preapRadarStatus @43 :UInt8;  # Tesla pre-AP radar: 0 = leads available, 1 = points withheld, 2 = radar silent
+  preapFollowDial @44 :UInt8;  # Tesla pre-AP cruise-stalk distance dial: 1..7, 0 = not reported
 
-  # StarPinguPilot: Audi TT Mk2 light state for lightd (Gate_Komf_1 / Gate_Komf_2)
-  lowBeamOn @40 :Bool;
-  highBeamOn @41 :Bool;
-  highBeamStalk @42 :Bool;
-  frontWipersOn @43 :Bool;
-  lightSensorBucket @44 :UInt8;  # G397 ambient code 0..7 (GK2_Helligkeit), 255 = not available
-  lightSensorFault @45 :Bool;
+  # StarPinguPilot: Audi TT Mk2 light state for lightd (Gate_Komf_1 / Gate_Komf_2), @45-50 since SP 7.1 took @40-44
+  lowBeamOn @45 :Bool;
+  highBeamOn @46 :Bool;
+  highBeamStalk @47 :Bool;
+  frontWipersOn @48 :Bool;
+  lightSensorBucket @49 :UInt8;  # G397 ambient code 0..7 (GK2_Helligkeit), 255 = not available
+  lightSensorFault @50 :Bool;
 
   # StarPinguPilot: camera auto headlights + high beam assist, see openpilot/starpilot/system/lightd/DESIGN.md.
   # Published by lightd as its own Event (starpilotLightState), only nested here because every reserved slot is taken.
@@ -332,6 +345,11 @@ struct StarPilotLongitudinalPlan @0xda96579883444c35 {
   modelMonoTime @2 :UInt64;
   driveStartMonoTime @3 :UInt64;
   forceStopHolding @4 :Bool;
+  forceStopBraking @5 :Bool;
+  forceStopEpisodeMonoTime @6 :UInt64;
+  departureAlertKind @7 :UInt8; # 0: none, 1: green-light advisory, 2: lead departing
+  departureAlertMonoTime @8 :UInt64; # Original advisory model-source timestamp, ns
+  extraBoostMps2 @9 :Float32;
 }
 
 struct SlcState @0xa1680744031fdb2d {
@@ -383,7 +401,7 @@ struct SlcState @0xa1680744031fdb2d {
   pendingSource @36 :Text;
   effectiveClusterTarget @37 :Float32; # m/s in the selected-cruise cluster coordinate
   hasEffectiveClusterTarget @38 :Bool;
-  isLimitingMaxSet @39 :Bool; # qualified raw ceiling below selected raw cruise
+  isLimitingMaxSet @39 :Bool; # adjusted limit at or below SET, in displayed units
   driverOverrideActive @40 :Bool;
   # Presentation only. Qualified source observations from this publisher cycle;
   # consumers use the outer session and frame freshness, never these rows for control.
@@ -394,7 +412,7 @@ struct SlcState @0xa1680744031fdb2d {
   hasPendingAdjustedLimit @45 :Bool;
   presentationAdjustedLimit @46 :Float32;
   hasPresentationAdjustedLimit @47 :Bool;
-  overrideBasis @48 :Text; # none/pedal/persistent; qualified contribution only
+  overrideBasis @48 :Text; # none/pedal/persistent/wheel; qualified contribution only
   retainedOverride @49 :Bool;
   commandActionSequenceId @50 :UInt64; # UI sequence that issued this command
   automaticAdoptionPending @51 :Bool;
@@ -407,6 +425,10 @@ struct SlcState @0xa1680744031fdb2d {
   # Qualified adoption proposal; the current displayed observation stays above.
   upcomingSpeedLimit @57 :Float32;
   upcomingBoundaryId @58 :Text;
+  acceptedIsPreview @59 :Bool; # a temporary ceiling, ineligible for initializing SET
+  wheelOverrideSince @60 :UInt64; # nonzero while a wheel tap may cross the current adjusted limit
+  wheelAdoptMonoTime @61 :UInt64; # Card's original wheel event timestamp, only on the approval frame
+  wheelAdoptTargetMps @62 :Float32; # exact adjusted SET approved for that event
   struct SourceReading {
     source @0 :Text;
     enabled @1 :Bool;
@@ -490,6 +512,8 @@ struct SlcState @0xa1680744031fdb2d {
     status @13 :Text;
     reason @14 :Text;
     statusCode @15 :UInt16;
+    # Informational CEM stop scene, not a mode request or braking authority.
+    perceivedStop @16 :Bool;
 
     enum Choice {
       stock @0;
@@ -508,6 +532,7 @@ struct SlcAction @0x9ccdc8676701b412 {
   conditionalManual @5 :ConditionalManualAction;
   controllerCruise @6 :ControllerCruiseAction;
   controllerMode @7 :ControllerCruiseAction;
+  wheelAdoptMonoTime @8 :UInt64; # original timestamp of a qualified Adopt Speed Limit wheel event
 
   struct ControllerCruiseAction {
     version @0 :UInt16;
@@ -523,6 +548,21 @@ struct SlcAction @0x9ccdc8676701b412 {
     sourceCarStateMonoTime @10 :UInt64;
     carParamsFingerprint @11 :Text;
     targetSpeedMps @12 :Float32;
+    stepUnits @13 :Int8; # Tesla scroll: +-1 display unit, or +-5 to the next multiple of five
+    sourceTeslaGesture @14 :TeslaGesture; # optional Tesla wheel-gesture provenance; never an action
+  }
+
+  struct TeslaGesture {
+    version @0 :UInt16;
+    workerSession @1 :Text;
+    sequence @2 :UInt64;
+    sourceCanBootTime @3 :UInt64;
+    sourceCanFrameIndex @4 :UInt16;
+    name @5 :Text;
+    fast @6 :Bool;
+    assignmentsHash @7 :Text;
+    vehicleHash @8 :Text;
+    driveStartMonoTime @9 :UInt64;
   }
 
   struct ConditionalManualAction {
@@ -555,6 +595,9 @@ struct SlcAction @0x9ccdc8676701b412 {
     forceCoastToggle @10;
     pulseGlideToggle @11;
     disengageRequest @12;
+    cruiseStep @13;
+    disengageLateral @14;
+    controllerAolToggle @15;
   }
 }
 
@@ -575,6 +618,7 @@ struct SlcCruiseEvent @0xcd96dafb67a082d0 {
   trafficMode @13 :TrafficModeGesture;
   wheelAction @14 :SlcAction.ControllerCruiseAction;
   teslaStockCruise @15 :TeslaStockCruise;
+  wheelOverrideSince @16 :UInt64; # SLC eligibility captured by a physical + tap; zero for ordinary SET changes
 
   struct TeslaStockCruise {
     version @0 :UInt16;
@@ -582,6 +626,7 @@ struct SlcCruiseEvent @0xcd96dafb67a082d0 {
     cpFingerprint @2 :Text;
     engaged @3 :Bool;
     notArmed @4 :Bool;
+    brakeHandoff @5 :Bool;
   }
 
   enum Kind {
@@ -702,6 +747,27 @@ struct StarPilotModelDataV2 @0x80ae746ee2596b11 {
     modelId @9 :Text; # exact bundled detector/classifier identity
     frameId @10 :UInt32;
     stream @11 :Stream;
+    stopSigns @12 :StopObservation;
+
+    struct StopObservation {
+      status @0 :Status;
+      observedMonoTime @1 :UInt64;
+      validUntilMonoTime @2 :UInt64;
+      cameraFrameEofBootTime @3 :UInt64;
+      frameId @4 :UInt32;
+      imageWidth @5 :UInt16;
+      imageHeight @6 :UInt16;
+      detections @7 :List(StopDetection);
+    }
+
+    struct StopDetection {
+      confidence @0 :Float32;
+      x1Pixels @1 :UInt16;
+      y1Pixels @2 :UInt16;
+      x2Pixels @3 :UInt16;
+      y2Pixels @4 :UInt16;
+    }
+
 
     enum Status @0xc97a1c56dc1427ae {
       unknown @0;
@@ -909,7 +975,18 @@ struct StarPilotLateralState @0xc2243c65e0340384 {
   learningApplication @10 :LearningApplication;
   feedbackConsumption @11 :FeedbackConsumption;
   trackingApplication @12 :LiveTrackingApplication;
-  mote @13 :Mote;  # StarPinguPilot: remote (Wii Remote) steering, starpilot/mote
+  torqueTuning @13 :TorqueTuning;
+
+  struct TorqueTuning {
+    version @0 :UInt16;
+    factor @1 :Float64;
+    friction @2 :Float64;
+    manualFactor @3 :Bool;
+    manualFriction @4 :Bool;
+    learned @5 :Bool;
+  }
+
+  mote @14 :Mote;  # StarPinguPilot: remote (Wii Remote) steering, starpilot/mote
 
   struct Mote {
     connected @0 :Bool;
@@ -1626,3 +1703,4 @@ struct LiveTrackingResponseWitness @0xdaa1a9f0d8968e31 {
  windowStartMonoTime @4 :UInt64; independentPoses @5 :UInt16;
  residualRmse @6 :Float64; validUntilMonoTime @7 :UInt64;
 }
+

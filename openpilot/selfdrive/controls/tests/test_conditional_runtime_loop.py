@@ -10,6 +10,8 @@ from unittest.mock import Mock, call, patch
 
 from opendbc.car.honda.interface import CarInterface
 from opendbc.car.honda.values import CAR
+from openpilot.common.test import require_value
+from openpilot.starpilot.audio.departure_alert import DepartureNotifications
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanner
@@ -17,27 +19,27 @@ from openpilot.selfdrive.controls import plannerd
 from openpilot.selfdrive.controls.radard import RadarD
 from openpilot.selfdrive.controls.plannerd import current_manual_event, queue_cruise_event
 from openpilot.starpilot.conditional_mode.planner_host import ConditionalPlannerHost, selected_follow_time
-from openpilot.starpilot.conditional_mode.policy import ModeChoice
+from openpilot.starpilot.conditional_mode.policy import ConditionalModePolicy, ManualIntent, ModeChoice
 from openpilot.starpilot.conditional_mode.preferences import CCMOptions, CEMOptions, SavedPreferences, encode_preferences
 from openpilot.starpilot.conditional_mode.projection import ConditionalOwnerContext, ObservedBool
 from openpilot.starpilot.conditional_mode.runtime_settings import DOCUMENT_KEY
 from openpilot.starpilot.conditional_mode.status import settings_fingerprint
 from openpilot.starpilot.conditional_mode.tests.test_projection import BOOT, MONO, FakeSubMaster, serialized_scene
+from openpilot.starpilot.speed_limits.runtime import Action as SlcAction, CruiseEvent as SlcCruiseEvent
 
 
 class TestConditionalRuntimeLoop(unittest.TestCase):
-  def test_slc_unit_change_keeps_receipts_for_the_current_command(self):
-    from openpilot.selfdrive.car.cruise import slc_target_kph
+  def test_slc_unit_change_preserves_cap_and_queued_driver_event(self):
     from openpilot.starpilot.speed_limits import offset_document as od
     from openpilot.starpilot.speed_limits.runtime import Action, CruiseEvent
-    from openpilot.starpilot.speed_limits.tests.test_runtime_replay import RuntimeReplayTests
-    fixture = RuntimeReplayTests()
+    from openpilot.starpilot.speed_limits.tests import test_runtime_replay as replay
+    fixture = replay.RuntimeReplayTests()
     fixture.setUp()
     sm, cp = fixture.sm, fixture.cp
     with tempfile.TemporaryDirectory() as directory:
       params = Params(directory)
       params.put_bool('SpeedLimitController', True, block=True)
-      params.put_bool('SLCConfirmation', True, block=True)
+      params.put('SLCConfirmation', 1, block=True)
       params.put('SLCPriority1', 'Dashboard', block=True)
       params.put('SLCOffsetSchedule', od.to_value(od.default_document(False)), block=True)
       owner = plannerd.SavedSlcLifecycle(params, cp, {})
@@ -46,20 +48,19 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       sm.advance(2_900_000_000)
       pending = runtime.step(sm, cp, now_ns=2_900_000_000).message.slcState
       sm.advance(2_950_000_000)
-      issued = runtime.step(sm, cp, now_ns=2_950_000_000,
+      accepted = runtime.step(sm, cp, now_ns=2_950_000_000,
         request=Action(runtime.session_id, 1, pending.decisionId, pending.presentationId, 'accept'))
-      command = issued.command.slcCruiseCommand
-      selected = slc_target_kph(command.targetMps, False)
-      receipts = deque([CruiseEvent(1, 2_990_000_000, 60 / 3.6, selected / 3.6, '', 'card-producer',
-        2_990_000_000, 'commandApplied', runtime.session_id, command.decisionId, command.presentationId, command.commandId)])
+      self.assertEqual(accepted.result.ceiling.speed_mps, 25.)
+      events = deque([CruiseEvent(1, 2_990_000_000, 60/3.6, 65/3.6, 'accel', 'card-producer', 2_990_000_000)])
       params.put_bool('IsMetric', True, block=True)
-      metric, _ = owner.refresh(3_000_000_000, pending_cruise=receipts)
-      self.assertEqual(len(receipts), 1)
-      sm['carState'].vCruise = sm['carState'].vCruiseCluster = selected
+      metric, _ = owner.refresh(3_000_000_000, pending_cruise=events)
+      self.assertIs(metric, runtime)
+      self.assertEqual(len(events), 1)
+      sm['carState'].vCruise = sm['carState'].vCruiseCluster = 65.
       sm.advance(3_000_000_000)
-      applied = metric.step(sm, cp, now_ns=3_000_000_000, cruise_event=receipts.popleft())
-      self.assertEqual(applied.message.slcState.commandStatus, 'applied')
-      self.assertIsNone(applied.command)
+      output = metric.step(sm, cp, now_ns=3_000_000_000, cruise_event=events.popleft())
+      self.assertEqual(output.result.ceiling.speed_mps, 25.)
+      self.assertEqual(sm['carState'].vCruise, 65.)
 
   def test_slc_unit_changes_preserve_set_speed_and_driver_choices(self):
     from openpilot.common.constants import CV
@@ -68,14 +69,14 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
     from openpilot.starpilot.speed_limits.runtime import Action, CruiseEvent
     from openpilot.starpilot.speed_limits.tests.test_runtime_replay import RuntimeReplayTests
     now = 2_000_000_000
-    for confirmation, choice in ((False, 'applied'), (True, 'applied'), (False, 'override'), (True, 'decline')):
+    for confirmation, choice in ((False, 'applied'), (True, 'applied'), (False, 'ceiling'), (True, 'decline')):
       with self.subTest(confirmation=confirmation, choice=choice), tempfile.TemporaryDirectory() as directory:
         fixture = RuntimeReplayTests()
         fixture.setUp()
         sm, cp = fixture.sm, fixture.cp
         params = Params(directory)
         params.put_bool('SpeedLimitController', True, block=True)
-        params.put_bool('SLCConfirmation', confirmation, block=True)
+        params.put('SLCConfirmation', int(confirmation), block=True)
         params.put('SLCPriority1', 'Dashboard', block=True)
         params.put('SLCOffsetSchedule', od.to_value(od.default_document(False)), block=True)
         owner = plannerd.SavedSlcLifecycle(params, cp, {})
@@ -84,14 +85,14 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
         baseline = slc_target_kph(65 * CV.MPH_TO_MS, False)
         sm['carState'].vCruise = sm['carState'].vCruiseCluster = baseline
         aligned = original.step(sm, cp, now_ns=now)
-        self.assertIsNone(aligned.command)
-        if choice == 'override':
+        self.assertTrue(aligned.message.slcState.hasAccepted)
+        if choice == 'ceiling':
           selected = slc_target_kph(70 * CV.MPH_TO_MS, False)
           sm['carState'].vCruise = sm['carState'].vCruiseCluster = selected
           sm.advance(now + 50_000_000)
           chosen = original.step(sm, cp, now_ns=now + 50_000_000, cruise_event=CruiseEvent(
             1, now + 50_000_000, baseline / 3.6, selected / 3.6, 'accel', 'card-producer', now + 50_000_000))
-          self.assertTrue(chosen.message.slcState.driverOverrideActive)
+          self.assertFalse(chosen.message.slcState.driverOverrideActive)
         elif choice == 'decline':
           sm['slcDashboardObservation'].speedMps = 55 * CV.MPH_TO_MS
           sm.advance(now + 50_000_000)
@@ -105,11 +106,10 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
         self.assertTrue(changed)
         sm.advance(now + 1_000_000_000)
         output = metric.step(sm, cp, now_ns=now + 1_000_000_000)
-        self.assertIsNone(output.command)
         self.assertFalse(output.message.slcState.hasPending)
         self.assertTrue(output.message.slcState.hasAccepted)
         self.assertEqual(sm['carState'].vCruise, selected)
-        self.assertEqual(output.message.slcState.driverOverrideActive, choice == 'override')
+        self.assertFalse(output.message.slcState.driverOverrideActive)
         if choice == 'decline':
           self.assertEqual(output.result.acceptance.basis, 'rejected')
 
@@ -122,13 +122,11 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       owner = plannerd.SavedSlcLifecycle(params, cp, {})
       imperial, _ = owner.refresh(MONO)
       self.assertFalse(imperial.is_metric)
-      imperial.set_speed_after_ns = MONO + 1_050_000_000
       actions, cruise = deque([object()]), deque([object()])
       params.put_bool('IsMetric', True, block=True)
       metric, changed = owner.refresh(MONO + 1_000_000_000, pending_actions=actions, pending_cruise=cruise)
       self.assertTrue(changed)
       self.assertTrue(metric.is_metric)
-      self.assertEqual(metric.set_speed_after_ns, MONO + 1_050_000_000)
       self.assertIs(metric, imperial)
       self.assertFalse(actions)
       self.assertEqual(len(cruise), 1)
@@ -155,6 +153,8 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
           settings = {'CONDITIONAL_MODE_REPLAY_RUNTIME': '0',
                       'SLC_REPLAY_RUNTIME': '0', 'CURVE_REPLAY_RUNTIME': '0', 'LONG_PLANNER_REPLAY_RUNTIME': '0'}
           with patch.dict(os.environ, settings, clear=True), patch.object(plannerd, 'Params', return_value=params), \
+               patch('openpilot.starpilot.audio.departure_alert.DepartureNotifications',
+                     side_effect=lambda: DepartureNotifications(params)), \
                patch.object(plannerd, 'config_realtime_process'), \
                patch.object(plannerd, 'ConditionalPlannerHost', wraps=ConditionalPlannerHost) as conditional_ctor, \
                patch.object(messaging, 'PubMaster') as publisher, \
@@ -168,7 +168,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
           # Status and transport are reserved independently of saved SLC/CEM
           # admission, so a later saved change can attach without restarting.
           self.assertEqual(publisher.call_args.args[0], ['longitudinalPlan', 'starpilotLongitudinalPlan',
-                                                       'driverAssistance', 'slcState', 'slcCruiseCommand'])
+                                                       'driverAssistance', 'slcState'])
           self.assertEqual(conditional_ctor.call_count, int(enabled))
           if enabled:
             self.assertIs(conditional_ctor.call_args.args[0], params)
@@ -188,7 +188,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       params.put_bool('ShowSpeedLimits', True, block=True)
       display, changed = owner.refresh(2_000_000_000)
       self.assertTrue(changed)
-      self.assertIsNotNone(display)
+      assert display is not None
       self.assertFalse(display.settings.enabled)
       self.assertFalse(display.vision_enabled)
       params.put('SLCPriority1', 'Vision', block=True)
@@ -200,8 +200,8 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       self.assertFalse(vision.vision_control_qualified)
       self.assertEqual(vision.settings.selection.slots[0], Source.VISION)
       session = vision.session_id
-      pending_actions = deque([(3_000_000_000, plannerd.SlcAction(session, 1, 1, 1, 'accept'))])
-      pending_cruise = deque([plannerd.SlcCruiseEvent(1, 3_000_000_000, 20., 21., 'set', session_id=session)])
+      pending_actions = deque([(3_000_000_000, SlcAction(session, 1, 1, 1, 'accept'))])
+      pending_cruise = deque([SlcCruiseEvent(1, 3_000_000_000, 20., 21., 'set', session_id=session)])
       self.assertEqual(owner.refresh(3_050_000_000, pending_actions=pending_actions,
                                     pending_cruise=pending_cruise), (vision, False))
       self.assertEqual(len(pending_actions), 1)
@@ -217,8 +217,8 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       self.assertNotEqual(vision.session_id, session)  # Retired session was reset.
       params.put_bool('ShowSpeedLimits', False, block=True)
       params.put_bool('SpeedLimitController', False, block=True)
-      pending_actions.append((4_050_000_000, plannerd.SlcAction(control.session_id, 1, 1, 1, 'accept')))
-      pending_cruise.append(plannerd.SlcCruiseEvent(2, 4_050_000_000, 20., 21., 'set', session_id=control.session_id))
+      pending_actions.append((4_050_000_000, SlcAction(control.session_id, 1, 1, 1, 'accept')))
+      pending_cruise.append(SlcCruiseEvent(2, 4_050_000_000, 20., 21., 'set', session_id=control.session_id))
       self.assertEqual(owner.refresh(5_000_000_000, pending_actions=pending_actions,
                                     pending_cruise=pending_cruise), (None, True))
       self.assertFalse(pending_actions)
@@ -246,12 +246,14 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       sm = Mock()
       sm.update.side_effect = EndLoop
       with patch.dict(os.environ, {}, clear=True), patch.object(plannerd, 'Params', return_value=params), \
+           patch('openpilot.starpilot.audio.departure_alert.DepartureNotifications',
+                     side_effect=lambda: DepartureNotifications(params)), \
            patch.object(plannerd, 'config_realtime_process'), \
            patch.object(messaging, 'PubMaster') as publisher, \
            patch.object(messaging, 'SubMaster', return_value=sm) as subscriber, patch.object(messaging, 'sub_sock'):
         with self.assertRaises(EndLoop):
           plannerd.starpilot_main()
-      self.assertIn('slcCruiseCommand', publisher.call_args.args[0])
+      self.assertNotIn('slcCruiseCommand', publisher.call_args.args[0])
       for service in ('slcDashboardObservation', 'slcVisionObservation'):
         self.assertIn(service, subscriber.call_args.args[0])
         for check in ('ignore_alive', 'ignore_valid', 'ignore_avg_freq'):
@@ -262,13 +264,14 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
           self.assertNotIn(service, subscriber.call_args.kwargs[check])
       self.assertIsNone(plannerd.SavedSlcLifecycle(params, cp, {}).refresh(1_000_000_000)[0])
 
-  def test_automatic_chill_ignores_retired_slc_modes_but_keeps_native_radar_veto(self):
+  def test_retired_chill_setting_maps_to_cem_and_native_radar_still_vetoes_ccm(self):
     cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
     planner = LongitudinalPlanner(cp, init_v=25.0)
     with tempfile.TemporaryDirectory() as directory:
       params = Params(directory)
       params.put(DOCUMENT_KEY, json.loads(encode_preferences(SavedPreferences(mode=ModeChoice.CCM))), block=True)
       owner = ConditionalPlannerHost(params)
+      ccm_policy = ConditionalModePolicy()
       stamp = MONO
       radar = RadarD(adjacent_enabled=True, radar_available=True,
                      clock_pair_fn=lambda: (stamp + 1_000_000, BOOT + stamp - MONO + 1_000_000, 1000))
@@ -338,14 +341,30 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
         current, _ = owner.sample(sm, cp, planner, now_mono_ns=stamp + 2_000_000,
                                    now_boot_ns=BOOT + stamp - MONO + 2_000_000, sample_skew_ns=1000,
                                    drive_id=MONO - 1_000_000_000, native_plan_valid=True)
+        self.assertIs(current.choice, ModeChoice.CEM)
+        projected = require_value(current.projected)
+        authority = projected.authority
+        if authority is None:
+          ccm_policy.reset()  # The initial subscription barrier has no fresh authority yet.
+          ccm_decision = None
+        else:
+          ccm_decision = ccm_policy.step((stamp + 2_000_000) / 1e9, ModeChoice.CCM, ManualIntent.NONE, authority, projected.scene)
         self.assertEqual(legacy.read_bytes(), saved_modes[index % len(saved_modes)])
         if 20 <= index < 30:
+          assert current.projected is not None
           self.assertIs(current.projected.scene.adjacent_lead_ambiguous, False)
-          self.assertEqual(current.decision.reason.value, 'ccm_speed')
+          assert current.decision is not None
+          self.assertEqual(current.decision.reason.value, 'no_trigger')
+          assert ccm_decision is not None
+          self.assertEqual(ccm_decision.reason.value, 'ccm_speed')
+          self.assertIs(ccm_decision.requested_experimental, False)
           self.assertIs(current.override_experimental, False)
+      assert current.projected is not None
       self.assertIs(current.projected.scene.adjacent_lead_ambiguous, True)
-      self.assertEqual(current.decision.reason.value, 'ccm_veto')
-      self.assertIs(current.override_experimental, True)  # Real adjacent radar veto exits Chill immediately.
+      assert ccm_decision is not None
+      self.assertEqual(ccm_decision.reason.value, 'ccm_veto')
+      assert ccm_decision is not None
+      self.assertIs(ccm_decision.requested_experimental, True)  # Real adjacent radar veto exits Chill immediately.
 
   def test_current_build_disabled_scenes_make_chill_launch_known(self):
     cp = CarInterface.get_non_essential_params(CAR.HONDA_CIVIC)
@@ -400,8 +419,8 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       assert proposal.projected is not None
       self.assertFalse(proposal.projected.scene.traffic_mode)
       self.assertFalse(proposal.projected.scene.stop_sign_confirmed)
-      self.assertIsNotNone(proposal.projected.stop_source_observed_mono_s)
-      self.assertIsNotNone(proposal.projected.slower_source_observed_mono_s)
+      assert proposal.projected.stop_source_observed_mono_s is not None
+      assert proposal.projected.slower_source_observed_mono_s is not None
 
       # A future enabled traffic owner with no fresh frame stays unknown. Its
       # absence cannot be silently converted into a clear traffic scene.
@@ -470,6 +489,7 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       proposal, _ = owner.sample(sm, cp, planner, now_mono_ns=stamp + 1_000_000,
                                  now_boot_ns=BOOT + 51_000_000, sample_skew_ns=1000,
                                  drive_id=MONO, manual_event=current_manual_event(manual, stamp + 1_000_000, stamp))
+      assert owner.manual_state is not None
       self.assertEqual(owner.manual_state.intent.value, 'force_experimental')
       self.assertTrue(proposal.override_experimental)
       params.put('LKASButtonControl', 0, block=True)
@@ -479,10 +499,12 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
       planner.update(sm)
       owner.sample(sm, cp, planner, now_mono_ns=later + 1_000_000, now_boot_ns=BOOT + 101_000_000,
                    sample_skew_ns=1000, drive_id=MONO, manual_event=receipt(2, later, fingerprint))
+      assert owner.manual_state is not None
       self.assertEqual(owner.manual_state.intent.value, 'force_experimental')
       params.put('LKASButtonControl', 5, block=True)
       owner.sample(sm, cp, planner, now_mono_ns=later + 2_000_000, now_boot_ns=BOOT + 102_000_000,
                    sample_skew_ns=1000, drive_id=MONO, manual_event=receipt(2, later, fingerprint))
+      assert owner.manual_state is not None
       self.assertEqual(owner.manual_state.intent.value, 'force_experimental')  # Denied receipt cannot rearm.
 
   def test_actual_mpc_headway_settings_and_model_lane_join_without_manual_owner(self):
@@ -513,12 +535,15 @@ class TestConditionalRuntimeLoop(unittest.TestCase):
         proposal, snapshot = owner.sample(sm, cp, planner, now_mono_ns=event + 1_000_000,
                                           now_boot_ns=BOOT + index * 50_000_000 + 1_000_000,
                                           sample_skew_ns=1000, drive_id=MONO)
+        assert snapshot is not None
         self.assertEqual(proposal.settings_revision, snapshot.revision)
+        assert proposal.projected is not None
         self.assertEqual(proposal.projected.scene.lane_available, False if index == 4 else None)
         self.assertTrue(proposal.override_experimental)  # Explicit nonpersistent saved choice starts at NONE.
         status = owner.status.attach(None, proposal, snapshot, now_ns=event + 1_000_000,
                                      drive_id=MONO, model_ns=event, car_state_ns=event)
         observed = messaging.log_from_bytes(status.to_bytes()).slcState.conditionalMode
+        assert snapshot is not None
         self.assertEqual(observed.settingsRevision, snapshot.revision)
         self.assertTrue(observed.hasOverride)
         self.assertEqual(str(observed.status), 'proposed')

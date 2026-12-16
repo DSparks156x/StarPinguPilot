@@ -210,7 +210,8 @@ def session_sdp(events: list[dict]) -> dict:
 def session_setup(events: list[dict]) -> dict:
   """The setup type and profile the owner chose, as recorded when the session started."""
   start = next((event for event in events if event["event"] == "session_start"), {})
-  setup = start.get("setup") if isinstance(start.get("setup"), dict) else {}
+  setup = start.get("setup")
+  setup = setup if isinstance(setup, dict) else {}
   kind = setup.get("type")
   return {key: value for key, value in (
     ("type", kind if kind in SETUP_TYPES else None),
@@ -219,9 +220,42 @@ def session_setup(events: list[dict]) -> dict:
   ) if value}
 
 
+HANGUP_BUCKETS = ((10, "0-10s"), (30, "10-30s"), (120, "30-120s"))
+MILESTONES = ("discovery_requested", "discovered", "focus_requested", "focus_granted", "video_acknowledged")
+
+
+def session_fixes(events: list[dict]) -> dict:
+  """Car-specific fixes this session ran, how it ended for them, and how far the car got before it ended the session."""
+  fixes: dict = {}
+  reached = set()
+  for event in events:
+    name = event["event"]
+    if name == "fix_applied":
+      fixes["rule"], fixes["level"] = str(event.get("rule", ""))[:40], event.get("level")
+    elif name == "fix_outcome":
+      fixes["verdict"], fixes["state"] = str(event.get("verdict", ""))[:16], str(event.get("state", ""))[:16]
+    elif name == "peer_requested_shutdown":
+      fixes["shutdown"] = str(event.get("reason_label", ""))[:24]
+      if isinstance(event.get("after_focus_s"), (int, float)):
+        fixes["after_focus_s"] = event["after_focus_s"]
+    elif name == "video_focus" and event.get("focused"):
+      reached.add("focus_granted")
+      if isinstance(event.get("wait_s"), (int, float)):
+        fixes["focus_wait_s"] = event["wait_s"]
+    elif name in MILESTONES:
+      reached.add(name)
+  furthest = next((m for m in reversed(MILESTONES) if m in reached), "")
+  return {**fixes, **({"milestone": furthest} if furthest else {})}
+
+
+def hangup_bucket(seconds) -> str:
+  if not isinstance(seconds, (int, float)):
+    return ""
+  return next((label for limit, label in HANGUP_BUCKETS if seconds < limit), ">120s")
+
+
 def session_ladder(events: list[dict]) -> list[dict]:
-  """The handshake strategies tried in a session, in order, and how each ended (advanced, wrapped, exhausted, counted,
-  dropped, or worked). Kept for working pairings too: it is what shows which strategy a head unit likes."""
+  """Summarize attempted handshakes, outcomes, failure reasons and busy waits."""
   tried: list[dict] = []
   for event in events:
     name = event["event"]
@@ -230,6 +264,14 @@ def session_ladder(events: list[dict]) -> list[dict]:
                     "at_s": elapsed(events[0], event)})
     elif name == "ladder_failed" and tried:
       tried[-1]["outcome"] = str(event.get("outcome", ""))[:16]
+      if event.get("reason"):
+        tried[-1]["reason"] = str(event["reason"])[:16]
+      if event.get("why"):
+        tried[-1]["why"] = scrub(event["why"], 80)
+    elif name == "attempt_failed" and event.get("hung_up") and tried:
+      tried[-1]["hung_up"] = True
+    elif name == "ladder_not_ready" and tried:
+      tried[-1]["not_ready"] = tried[-1].get("not_ready", 0) + 1
     elif name == "ladder_worked" and tried:
       tried[-1].update(outcome="worked", streamed_s=event.get("streamed_s"), t_ready_s=event.get("t_ready_s"))
   return [{key: value for key, value in item.items() if value is not None} for item in tried[-12:]]
@@ -241,7 +283,8 @@ def session_strategy(events: list[dict], setup: dict) -> dict:
     return {}
   ready = next((event for event in reversed(events) if event["event"] == "video_setup"), {})
   reply = next((event for event in events if event["event"] == "bootstrap_version_reply"), {})
-  mode = ready.get("mode") if isinstance(ready.get("mode"), dict) else {}
+  mode = ready.get("mode")
+  mode = mode if isinstance(mode, dict) else {}
   # Only a wireless bootstrap has a version reply; the modern one is logged, the standard one is its absence.
   style = reply.get("style") or ("standard" if any(event["event"] == "bootstrap_start_response" for event in events) else None)
   strategy = {"profile": setup.get("profile"), "window_offered": ready.get("window"), "window_used": ready.get("used_window"),
@@ -279,9 +322,10 @@ def session_record(path: Path) -> dict:
     "setup": setup,
     "offered_modes": offered_modes(events),
     # True when the comma's address went to the car in the pairing request; None when the car never opened that channel.
-    "phone_address_sent": bool(opened.get("phone_address")) if opened is not None else None,
+    "phone_address_sent": bool(opened.get("phone_address_sent", opened.get("phone_address"))) if opened is not None else None,
     "strategy": session_strategy(events, setup),
     "ladder": session_ladder(events),
+    "fixes": session_fixes(events),
     "sdp": session_sdp(events),
     "software": {key: str(software.get(key) or "unknown") for key in ("commit", "branch")} if isinstance(software, dict) else {},
     "settings": settings if isinstance(settings, dict) else {},
@@ -300,6 +344,8 @@ def session_record(path: Path) -> dict:
     "error": scrub(last_failure.get("error", "")),
     "failures": len(failures),
     "drops": len(drops),
+    "hangups": report["hangups"],
+    "restarts": [{"hangups": restart.get("hangups"), "how": restart.get("how") or None} for restart in report["restarts"]],
     "ended_by_car": car_ended,
     "attempts": attempts,
     "timing_source": "monotonic" if events and all("mono_s" in e for e in events) else "wall clock (legacy log)",
@@ -311,6 +357,7 @@ def session_record(path: Path) -> dict:
     "stalls": report["health"],
     "wifi_security": report["wifi"].get("security") or None,
     "tls": report["tls"].get("version") or None,
+    "certificate": report.get("certificate") or None,
     "head_unit": {key: car[key] for key in ("head_unit_make", "head_unit_model", "head_unit_software_version",
                                             "car_make", "car_model", "car_year") if car.get(key)},
     "series": stats_series(events),
@@ -501,6 +548,9 @@ def drive_event(sessions: list[dict]) -> dict:
   sent = next((s["phone_address_sent"] for s in reversed(sessions) if s.get("phone_address_sent") is not None), None)
   ladder = next((s["ladder"][-1] for s in reversed(sessions) if s.get("ladder")), {})
   strategy = next((s["strategy"] for s in reversed(sessions) if s.get("strategy")), {})
+  fixes = next((s["fixes"] for s in reversed(sessions) if s.get("fixes", {}).get("rule")), {})
+  last_fixes = next((s["fixes"] for s in reversed(sessions) if s.get("fixes")), {})
+  ended_after = next((s["streamed_s"] for s in reversed(sessions) if s.get("ended_by_car") and s.get("streamed_s") is not None), None)
   failures = [failure_detail(failure) for failure in drive_failures(sessions)]
   failed = [session for session in sessions if session["seq"] in {failure["session"] for failure in failures}]
   heading = "failures" if failures else "sessions"
@@ -521,6 +571,7 @@ def drive_event(sessions: list[dict]) -> dict:
             for session in watched[-3:] if session.get("_system")}
   extra = extra_logs(watched[-1]) if watched else {}
   reasons = sorted({reason for session in watched for reason in session["attention"]})
+  certificate = next((s["certificate"] for s in reversed(sessions) if s.get("certificate")), {})
   event = {
     "message": message,
     "level": {"streamed": "info", "recovered": "info", "failed": "error"}.get(summary["outcome"], "warning"),
@@ -533,11 +584,17 @@ def drive_event(sessions: list[dict]) -> dict:
              "aa.failures": str(len(failures)),
              # Low-cardinality choices only; long values (offered modes, strategy) live in the contexts below.
              **({"aa.setup_type": setup["type"]} if setup.get("type") else {}),
+             **({"aa.cert": certificate["sha256"]} if certificate.get("sha256") else {}),
+             **({"aa.cert_app_version": certificate["app_version"][:40]} if certificate.get("app_version") else {}),
              **({"aa.adapter_model": setup["profile"]} if setup.get("profile") else {}),
              **({"aa.profile_source": setup["profile_source"]} if setup.get("profile_source") else {}),
              **({"aa.phone_address_sent": "yes" if sent else "no"} if sent is not None else {}),
              **({"aa.reply_style": strategy["reply_style"]} if strategy.get("reply_style") else {}),
              **({"aa.wifi_channel_type": str(strategy["channel_type"])} if strategy.get("channel_type") else {}),
+             **({"aa.fixes": f"{fixes['rule']}:{fixes.get('level')}"[:60]} if fixes else {}),
+             **({"aa.fix_verdict": fixes["verdict"]} if fixes.get("verdict") else {}),
+             **({"aa.milestone": last_fixes["milestone"]} if last_fixes.get("milestone") else {}),
+             **({"aa.hangup_after": hangup_bucket(ended_after)} if ended_after is not None else {}),
              **({"aa.ladder_rung": ladder["rung"], "aa.ladder_learned": "yes" if ladder.get("learned") else "no"} if ladder else {}),
              **({"aa.attention": ",".join(reasons)[:190]} if reasons else {}),
              **({"aa.cause": latest["cause"], "aa.stage": latest["stage"], "aa.error_kind": latest["error_kind"]} if latest else {}),

@@ -147,6 +147,10 @@
     "recipe": "openpilot/selfdrive/pandad/SConscript",
     "required_tracked": false
   },
+  "openpilot/selfdrive/pandad/tests/test_panda_faults": {
+    "recipe": "openpilot/selfdrive/pandad/SConscript",
+    "required_tracked": false
+  },
   "openpilot/selfdrive/pandad/tests/test_panda_owner": {
     "recipe": "openpilot/selfdrive/pandad/SConscript",
     "required_tracked": false
@@ -176,6 +180,10 @@
     "required_tracked": true
   },
   "openpilot/starpilot/ui/native/_raylib_extra.so": {
+    "recipe": "openpilot/starpilot/ui/native/SConscript",
+    "required_tracked": true
+  },
+  "openpilot/starpilot/ui/native/_ribbon.so": {
     "recipe": "openpilot/starpilot/ui/native/SConscript",
     "required_tracked": true
   },

@@ -93,10 +93,23 @@ class TestDeveloperRuntime(unittest.TestCase):
     self.assertTrue(Path(env['PARAMS_ROOT']).is_relative_to(self.runtime.cache))
     self.assertNotEqual(env['OPENPILOT_PREFIX'], 'real')
     self.assertEqual(Path(env['STARPORT_DIR']), self.runtime.cache / 'starport')
+    self.assertEqual(Path(env['STARPILOT_MODEL_DIR']), self.runtime.cache / 'models')
     second = HostRuntime(self.root, 'shared', system='Darwin', machine='arm64')
     cabana = HostRuntime(self.root, 'cabana', system='Darwin', machine='arm64')
     self.assertEqual(second.prefix, self.runtime.prefix)
     self.assertNotEqual(cabana.prefix, self.runtime.prefix)
+
+  def test_javascript_tools_are_isolated_from_python_dependency_budget(self):
+    self.runtime.work.mkdir(parents=True)
+    with patch('tools.host_runtime.shutil.which', return_value='/usr/bin/uv'), patch('tools.host_runtime.run') as sync:
+      self.runtime.prepare()
+    python, javascript = sync.call_args_list
+    self.assertEqual(python.kwargs['env']['UV_PROJECT_ENVIRONMENT'], str(self.runtime.venv))
+    self.assertEqual(javascript.args[0], ['/usr/bin/uv', 'sync', '--frozen', '--only-group', 'javascript'])
+    self.assertEqual(javascript.kwargs['env']['UV_PROJECT_ENVIRONMENT'], str(self.runtime.javascript_venv))
+    self.assertNotEqual(self.runtime.venv, self.runtime.javascript_venv)
+    self.assertTrue(self.runtime.javascript_venv.is_relative_to(self.runtime.cache))
+    self.assertIn(str(self.runtime.javascript_venv / 'bin'), self.runtime.environment()['PATH'].split(os.pathsep))
 
   def test_cache_symlink_cannot_write_into_source(self):
     self.runtime.cache.mkdir(parents=True)

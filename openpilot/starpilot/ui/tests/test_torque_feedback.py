@@ -1,9 +1,10 @@
-"""Original scalar oracle, actual output identity and unavailable sources."""
+"""Direction-preserving steering demand, output identity and unavailable sources."""
 
 from copy import deepcopy
 from types import SimpleNamespace as NS
 import unittest
 
+from opendbc.car.honda.values import HondaFlags
 from openpilot.starpilot.ui.torque_feedback import observe_torque_feedback
 
 
@@ -40,16 +41,15 @@ class TorqueFeedbackTests(unittest.TestCase):
     del sm["carOutput"]
     self.assertIsNone(observe(sm).utilization)
 
-  def test_original_angle_oracle_roll_ramp_and_saturation(self):
-    # Dom 6cae0ce, torque_bar.py:176-198: desired accel minus speed-ramped roll.
-    cases = ((0, 0.0), (5, 0.1 / 3), (10, 0.35095 / 3), (15, 0.8019 / 3), (20, 1.5019 / 3))
+  def test_angle_demand_uses_configured_scale_without_roll_bias(self):
+    cases = ((0, 0.0), (5, 0.1 / 3), (10, 0.4 / 3), (15, 0.9 / 3), (20, 1.6 / 3))
     sm = Messages("angleState")
     for speed, expected in cases:
       with self.subTest(speed=speed):
         sm["carState"].vEgo = speed
         result = observe(sm)
         self.assertAlmostEqual(result.utilization, expected)
-        self.assertEqual(result.source, "lateral_acceleration_estimate")
+        self.assertEqual(result.source, "lateral_acceleration_demand")
     sm["controlsState"].desiredCurvature = 0.05
     self.assertEqual(observe(sm).utilization, 1)
     sm["controlsState"].desiredCurvature = -0.05
@@ -57,11 +57,25 @@ class TorqueFeedbackTests(unittest.TestCase):
     sm["carControl"].latActive = False
     self.assertEqual((observe(sm).utilization, observe(sm).reason), (0, "lateral_inactive"))
 
+  def test_angle_and_curvature_demand_preserve_direction_on_banked_roads(self):
+    for state in ("angleState", "curvatureState"):
+      for roll in (-0.15, -0.08, 0, 0.08, 0.15):
+        for direction in (-1, 1):
+          with self.subTest(state=state, roll=roll, direction=direction):
+            sm = Messages(state)
+            sm["vehicleParameters"].roll = roll
+            sm["controlsState"].desiredCurvature = direction * 0.001
+            sm["controlsState"].curvature = -direction * 0.002
+            sm["carOutput"].actuatorsOutput.torque = -direction
+            result = observe(sm, NS(maxLateralAccel=1.5))
+            self.assertAlmostEqual(result.utilization, direction * .1 / 1.5)
+            self.assertEqual(result.source, "lateral_acceleration_demand")
+
   def test_estimate_is_not_measured_torque_and_cp_fallback_is_explicit(self):
     sm = Messages("angleState")
     sm["carOutput"].actuatorsOutput.torque = -1
-    self.assertAlmostEqual(observe(sm, None).utilization, 0.35095 / 3)
-    self.assertAlmostEqual(observe(sm, NS(maxLateralAccel=2)).utilization, 0.35095 / 2)
+    self.assertAlmostEqual(observe(sm, None).utilization, 0.4 / 3)
+    self.assertAlmostEqual(observe(sm, NS(maxLateralAccel=2)).utilization, 0.4 / 2)
     for maximum in (0, -1, float("nan"), float("inf"), True, None):
       self.assertIsNone(observe(sm, NS(maxLateralAccel=maximum)).utilization)
     self.assertIsNone(observe(sm, NS()).utilization)
@@ -100,19 +114,40 @@ class TorqueFeedbackTests(unittest.TestCase):
     self.assertEqual(observe(sm, cp).utilization, -0.25)
     output = sm["carOutput"].actuatorsOutput
     output.lateralControlMode = "angle"
-    self.assertAlmostEqual(observe(sm, cp).utilization, 0.35095 / 3)
-    self.assertEqual(observe(sm, cp).source, "lateral_acceleration_estimate")
+    self.assertAlmostEqual(observe(sm, cp).utilization, 0.4 / 3)
+    self.assertEqual(observe(sm, cp).source, "lateral_acceleration_demand")
     for mode in ("torque", "torqueRecovering", "inactive"):
       output.lateralControlMode = mode
       self.assertEqual(observe(sm, cp).source, "actuator_output")
     output.lateralControlMode = "angle"
     output.torque = 0
-    self.assertEqual(observe(sm, cp).source, "lateral_acceleration_estimate")
+    self.assertEqual(observe(sm, cp).source, "lateral_acceleration_demand")
     self.assertEqual(observe(sm).source, "actuator_output", "other brands cannot inherit Rivian handoff semantics")
     sm["carOutput"] = None
     self.assertIsNone(observe(sm, cp).utilization)
     sm["carOutput"] = NS(actuatorsOutput=output)
     output.lateralControlMode = "newUnknownChannel"
+    self.assertIsNone(observe(sm, cp).utilization)
+
+  def test_accord_angle_loop_shows_angle_error_not_roll(self):
+    sm = Messages("angleState")
+    cp = NS(brand="honda", flags=HondaFlags.EPS_ANGLE_LOOP_FW.value, maxLateralAccel=3.5886)
+    sm["carState"].steeringAngleDeg = 1.0
+    sm["carState"].vEgo = sm["carState"].vEgoRaw = 26.9
+    sm["carOutput"].actuatorsOutput.steeringAngleDeg = 1.0
+    sm["vehicleParameters"].roll = 0.0326  # the device's standing +1.87 deg roll bias
+    sm["controlsState"].curvature = sm["controlsState"].desiredCurvature = 0.0
+    self.assertEqual((observe(sm, cp).utilization, observe(sm, cp).source), (0.0, "angle_error"))
+    self.assertEqual(observe(sm, NS(brand="honda", flags=0, maxLateralAccel=3.5886)).source, "lateral_acceleration_demand",
+                     "without the angle-loop flag the bar shows the lateral-acceleration demand")
+    sm["carOutput"].actuatorsOutput.steeringAngleDeg = 1.0 + 6.1  # left of the wheel by half the 12.2 deg clip
+    self.assertAlmostEqual(observe(sm, cp).utilization, -0.5)
+    sm["carOutput"].actuatorsOutput.steeringAngleDeg = 1.0 - 50.0
+    self.assertEqual(observe(sm, cp).utilization, 1.0)
+    sm["carControl"].latActive = False
+    self.assertEqual(observe(sm, cp).utilization, 0.0)
+    sm["carControl"].latActive = True
+    del sm["carOutput"]
     self.assertIsNone(observe(sm, cp).utilization)
 
   def test_read_only(self):

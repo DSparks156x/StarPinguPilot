@@ -26,8 +26,9 @@ from opendbc.car.hyundai.canfd_owner import config_index
 from opendbc.car.hyundai.canfd_stock_aol import (
   qualified as qualified_canfd_stock, qualified_long as qualified_canfd_long,
   LONG_AOL_WORDS as CANFD_LONG_AOL_WORDS, STOCK_AOL_MARKER, STOCK_AOL_WORDS,
+  KONA_IDLE_AOL_WORD, kona_idle_handoff_profile, SPORTAGE_STANDBY_AOL_WORD, sportage_standby_profile,
 )
-from opendbc.car.hyundai.non_scc_aol import qualified as qualified_non_scc, aol_word, AOL_MARKER, AOL_EXPERIENCE, AOL_WORDS
+from opendbc.car.hyundai.non_scc_aol import qualified as qualified_non_scc, aol_word, AOL_MARKER, AOL_EXPERIENCE, AOL_WORDS, SOFTWARE_CRUISE
 from opendbc.car.hyundai.kona_aol import allow_lateral_onset as kona_lateral_onset
 from opendbc.car.hyundai.left_paddle import IONIQ_5_CARS, has_left_paddle
 from opendbc.car.structs import car
@@ -45,27 +46,27 @@ _REQUIRED_FLAGS = int(HyundaiFlags.CANFD | HyundaiFlags.EV | HyundaiFlags.CANFD_
 _FORBIDDEN_FLAGS = int(HyundaiFlags.CANFD_ALT_BUTTONS | HyundaiFlags.CANFD_ANGLE_STEERING | HyundaiFlags.CANFD_CAMERA_SCC)
 
 
-def _ioniq6_hda2_base(CP) -> bool:
+def _ioniq6_hda2_base(CP, *, require_radar=True) -> bool:
   if (
     str(CP.carFingerprint) != str(HyundaiCAR.HYUNDAI_IONIQ_6)
     or CP.brand != 'hyundai'
-    or CP.radarUnavailable
+    or (require_radar and CP.radarUnavailable)
     or CP.notCar
     or CP.passive
     or CP.dashcamOnly
-    or len(CP.safetyConfigs) != 1
-    or CP.safetyConfigs[0].safetyModel != car.CarParams.SafetyModel.hyundaiCanfd
+    or CP.steerControlType != car.CarParams.SteerControlType.torque
+    or config_index(CP) is None
   ):
     return False
   flags = int(CP.flags)
   return flags & _REQUIRED_FLAGS == _REQUIRED_FLAGS and not flags & _FORBIDDEN_FLAGS
 
 
-def _stock_ioniq6(CP, *, marked_only=False) -> bool:
-  if not _ioniq6_hda2_base(CP) or CP.openpilotLongitudinalControl or not CP.pcmCruise:
+def _stock_ioniq6(CP, *, marked_only=False, require_radar=True) -> bool:
+  if not _ioniq6_hda2_base(CP, require_radar=require_radar) or CP.openpilotLongitudinalControl or not CP.pcmCruise:
     return False
   stock = 0x91 if int(CP.flags) & int(HyundaiFlags.CANFD_LKA_STEER_MSG_ALT) else 0x11
-  raw = int(CP.safetyConfigs[0].safetyParam)
+  raw = int(CP.safetyConfigs[config_index(CP)].safetyParam)
   return raw == (stock | 0x0800) or (not marked_only and raw == stock)
 
 
@@ -75,27 +76,33 @@ def qualified_ioniq6(CP) -> bool:
   if not _ioniq6_hda2_base(CP) or not CP.openpilotLongitudinalControl or CP.pcmCruise:
     return False
   flags = int(CP.flags)
-  raw = int(CP.safetyConfigs[0].safetyParam)
+  raw = int(CP.safetyConfigs[config_index(CP)].safetyParam)
   return raw == (0x8895 if flags & int(HyundaiFlags.CANFD_LKA_STEER_MSG_ALT) else 0x8815)
 
 
 def native_admission_key(CP):
-  """Complete mutable CP inputs to exact one-slot Ioniq native admission.
+  """Complete mutable CP inputs to exact selected-owner Ioniq native admission.
 
   Keep this in sync with qualified_ioniq6 and native inventory qualification.
   This key is not an admission decision and never contains live authority.
   """
-  if CP.brand != 'hyundai' or CP.carFingerprint != HyundaiCAR.HYUNDAI_IONIQ_6 or len(CP.safetyConfigs) != 1:
+  if CP.brand != 'hyundai' or CP.carFingerprint != HyundaiCAR.HYUNDAI_IONIQ_6 or config_index(CP) is None:
     return None
   return (str(CP.brand), str(CP.carFingerprint), int(CP.flags), bool(CP.radarUnavailable),
           bool(CP.notCar), bool(CP.passive), bool(CP.dashcamOnly),
-          bool(CP.openpilotLongitudinalControl), bool(CP.pcmCruise), int(CP.alternativeExperience),
+          bool(CP.openpilotLongitudinalControl), bool(CP.pcmCruise), int(CP.alternativeExperience), str(CP.steerControlType),
           tuple((int(c.safetyModel.raw), int(c.safetyParam)) for c in CP.safetyConfigs))
 
 
 def ioniq6_settings_capable(CP) -> bool:
   # Stock ACC lateral settings are independent of the experimental LONG opt-in.
   return _stock_ioniq6(CP) or (IONIQ6_LONG_PREARM_ENABLED and ioniq6_long_eligible(CP))
+
+
+def ioniq6_alpha_long_available(CP) -> bool:
+  # Cached radar discovery may predate the external-bus repair. This saves only
+  # an opt-in; the takeover still requires fresh physical radar and ECU evidence.
+  return _stock_ioniq6(CP, require_radar=False) or (IONIQ6_LONG_PREARM_ENABLED and ioniq6_long_eligible(CP))
 
 
 def qualified_ccnc_long_aol(CP, *, marked_only=False):
@@ -147,7 +154,8 @@ def _policy_for(CP) -> AolVehiclePolicy:
     )
   if qualified_canfd_long(CP):
     return AolVehiclePolicy(intent_supported=True, settings_supported=True, runtime_supported=True,
-                            normal_runtime_supported=True, explicit_latch=True, safety_param_addition=0x0800,
+                            normal_runtime_supported=True, explicit_latch=True,
+                            safety_param_addition=0x0800,
                             alternative_experience_addition=32)
   if qualified_canfd_stock(CP):
     return AolVehiclePolicy(
@@ -195,6 +203,26 @@ def aol_safety_config(CP):
   return CP.safetyConfigs[owner] if owner is not None else None
 
 
+
+def configure_kona_factory_handoff(cp, pandas):
+  if (not kona_idle_handoff_profile(cp) or cp.alternativeExperience != 32 or
+      cp.safetyConfigs[0].safetyParam != 0x0C0C or len(pandas) != 1):
+    return
+  panda = pandas[0]
+  if (str(panda.pandaType) == 'cuatro' and not panda.faults and
+      (panda.ignitionCan or panda.ignitionLine) and not panda.controlsAllowed):
+    cp.safetyConfigs[0].safetyParam = KONA_IDLE_AOL_WORD
+
+
+def configure_sportage_standby(cp, pandas):
+  if not sportage_standby_profile(cp) or cp.safetyConfigs[0].safetyParam != 0x82E or len(pandas) != 1:
+    return
+  panda = pandas[0]
+  if (str(panda.pandaType) == 'cuatro' and not panda.faults and
+      (panda.ignitionCan or panda.ignitionLine) and not panda.controlsAllowed):
+    cp.safetyConfigs[0].safetyParam = SPORTAGE_STANDBY_AOL_WORD
+
+
 def policy_for(CP) -> AolVehiclePolicy:
   policy = _policy_for(CP)
   if (CP.carFingerprint in IONIQ_5_CARS and has_left_paddle(CP) and
@@ -227,14 +255,14 @@ def native_profile_supported(model: int, param: int) -> bool:
       and param in (IONIQ6_AOL_SAFETY_PARAMS | CANFD_LONG_AOL_WORDS | ANGLE_AOL_WORDS | EV9_LONG_AOL_WORDS |
                     PE_LONG_AOL_WORDS | STOCK_AOL_WORDS | set(STOCK_SAFETY_PARAMS.values()))
     )
-    or (model == int(car.CarParams.SafetyModel.hyundai) and param in AOL_WORDS)
+    or (model == int(car.CarParams.SafetyModel.hyundai) and (param & ~SOFTWARE_CRUISE) in AOL_WORDS)
   )
 
 
 def native_accepts_cp(CP, model: int, param: int) -> bool:
-  # Ioniq 6 has its own exact contract; no generic Hyundai owner accepts it.
+  # HDA-II retains its dedicated namespace; camera SCC uses the shared exact word.
   # Revalidate the complete contract on every call, without caching live authority.
-  if CP.carFingerprint == HyundaiCAR.HYUNDAI_IONIQ_6:
+  if CP.carFingerprint == HyundaiCAR.HYUNDAI_IONIQ_6 and not CP.flags & HyundaiFlags.CANFD_CAMERA_SCC:
     return qualified_ioniq6(CP)
   if qualified_ccnc_long_aol(CP, marked_only=True):
     return model == int(car.CarParams.SafetyModel.hyundaiCanfd) and param == CP.safetyConfigs[0].safetyParam
@@ -276,6 +304,10 @@ def native_latch_rejected(CP, native) -> bool:
   )
 
 
+def _mixed_hda2_stock(CP, *, marked_only=False):
+  return qualified_blended_stock(CP, marked_only=marked_only) and bool(CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
+
+
 def create_intent(CP, settings):
   from opendbc.car.hyundai.ev6_aol import qualified as ev6_qualified
   if CP.carFingerprint == HyundaiCAR.KIA_EV6 and qualified_canfd_stock(CP):
@@ -299,8 +331,10 @@ def create_intent(CP, settings):
   from openpilot.starpilot.aol.intent import AolCardIntent
 
   independent_cruise_buttons = independent_cruise_buttons_supported(CP)
+  mixed_hda2_stock = _mixed_hda2_stock(CP)
   return AolCardIntent(settings, explicit_latch=policy_for(CP).explicit_latch,
-                       independent_cruise_buttons=independent_cruise_buttons)
+                       independent_cruise_buttons=independent_cruise_buttons,
+                       preserve_unassigned_cancel=mixed_hda2_stock, confirm_main_available=mixed_hda2_stock)
 
 
 def ordinary_axis_request_allowed(CP, CS) -> bool:
@@ -322,10 +356,31 @@ def early_native_long_withdrawal_supported(CP) -> bool:
   """Exact LONG profiles whose native policy grants lateral independently."""
   return bool(CP.openpilotLongitudinalControl and
               (qualified_ioniq6(CP) or qualified_canfd_long(CP, marked_only=True) or
+               qualified_ccnc_long_aol(CP, marked_only=True) or
                qualified_classic_long(CP, marked_only=True) and
                CP.safetyConfigs[0].safetyModel == car.CarParams.SafetyModel.hyundai or
                CP.carFingerprint == HyundaiCAR.HYUNDAI_PALISADE_2023 and qualified_blended_alpha(CP, marked_only=True)))
 
+
+
+def raw_longitudinal_withdrawal(CP, CS, sm, native, *, session, now_ns) -> bool:
+  from openpilot.starpilot.aol.transport_pause import independent_lateral_health
+
+  try:
+    if (CP.brand != 'hyundai' or not CP.openpilotLongitudinalControl or native is None or
+        not native.requestedLateral or not native.lateralAllowed or not native.requestedLongitudinal or
+        not native.longitudinalAllowed or not native.pandaInventory or
+        not 0 < native.sourcePandaStatesMonoTime < int(sm.logMonoTime['pandaStates'])):
+      return False
+    index = 0 if len(CP.safetyConfigs) == 1 else config_index(CP)
+    pandas = sm['pandaStates']
+    if (index is None or len(pandas) != len(CP.safetyConfigs) or len(native.pandaInventory) != len(CP.safetyConfigs) or
+        pandas[index].controlsAllowed or not native.pandaInventory[index].controlsAllowed or
+        not (early_native_long_withdrawal_supported(CP) or qualified_ccnc_long_aol(CP, marked_only=True))):
+      return False
+    return independent_lateral_health(sm, CP, CS, session, now_ns) == native
+  except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError):
+    return False
 
 def classic_brake_withdrawal(CP, CS) -> bool:
   return bool(CP.brand == 'hyundai' and CS.brakePressed and not CS.gasPressed and not CS.regenBraking and
@@ -337,13 +392,18 @@ def classic_brake_withdrawal(CP, CS) -> bool:
               CP.safetyConfigs[0].safetyModel == car.CarParams.SafetyModel.hyundai)
 
 
+def factory_non_scc_lateral(CP) -> bool:
+  return bool(qualified_non_scc(CP) and CP.alternativeExperience == AOL_EXPERIENCE and
+              CP.safetyConfigs[0].safetyParam == aol_word(CP) and not CP.safetyConfigs[0].safetyParam & SOFTWARE_CRUISE)
+
+
 def _source_deadline_supported_uncached(CP) -> bool:
   """Admit only an already marked HKG axis owner to original-proof waits."""
   from openpilot.starpilot.aol.vehicle import policy_for as vehicle_policy_for
 
   config = aol_safety_config(CP)
   policy = vehicle_policy_for(CP)
-  return bool(policy.runtime_supported and policy.full_axis_runtime_required and config is not None and
+  return bool(policy.runtime_supported and (policy.full_axis_runtime_required or factory_non_scc_lateral(CP)) and config is not None and
               native_accepts_cp(CP, int(config.safetyModel.raw), int(config.safetyParam)))
 
 
@@ -370,7 +430,8 @@ def source_deadline_supported(CP) -> bool:
 
 def independent_cruise_buttons_supported(CP, *, marked_only=False) -> bool:
   # Dedicated EV6 LONG raw-button/optional-release behavior stays unchanged.
-  if CP.carFingerprint == HyundaiCAR.KIA_EV6 and CP.openpilotLongitudinalControl:
+  if (CP.carFingerprint == HyundaiCAR.KIA_EV6 and CP.openpilotLongitudinalControl and
+      CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG):
     return False
   return bool(qualified_ccnc_long_aol(CP, marked_only=marked_only) or qualified_sonata_independent(CP) or
               qualified_angle_aol(CP, marked_only=marked_only) or
@@ -388,7 +449,8 @@ def physical_cancel_lateral_allowed(CP, CS, intent, native, *, settings, previou
         not any(e.type == car.CarState.ButtonEvent.Type.cancel for e in CS.buttonEvents)):
       return False
     ev6_long = CP.carFingerprint == HyundaiCAR.KIA_EV6 and qualified_canfd_long(CP, marked_only=True)
-    return bool((ev6_long or independent_cruise_buttons_supported(CP, marked_only=True)) and
+    return bool((ev6_long or _mixed_hda2_stock(CP, marked_only=True) or qualified_blended_alpha(CP, marked_only=True) or
+                 independent_cruise_buttons_supported(CP, marked_only=True)) and
       previous is not None and previous.lateral_active and previous.native_acknowledged and
       intent is not None and intent.settingsQualified and intent.allowedLatch and intent.lateralArmed and
       not intent.pauseLateral and intent.producerSessionId and intent.carStateLogMonoTime == source_ns and
@@ -427,9 +489,10 @@ def retained_shared_long_cancel_intent(CP, CS, sm, feedback, owner, *, cancel_so
       from openpilot.starpilot.car.hyundai.ev6_intent import Ev6CardIntent
       ev6_long = bool(isinstance(owner, Ev6CardIntent) and owner._buttons_current and
                       owner.physical.authorized and owner._last_latch_edge_ns > 0)
-    if (not (ev6_long or qualified_sonata_independent(CP) or qualified_ccnc_long_aol(CP, marked_only=True) or
+    mixed_long = qualified_blended_alpha(CP, marked_only=True)
+    if (not (ev6_long or mixed_long or qualified_sonata_independent(CP) or qualified_ccnc_long_aol(CP, marked_only=True) or
              CP.carFingerprint in INDEPENDENT_LONG_BUTTON_CARS and qualified_canfd_long(CP, marked_only=True)) or
-        owner is None or not owner.explicit_latch or not (owner.independent_cruise_buttons or ev6_long) or
+        owner is None or not owner.explicit_latch or not (owner.independent_cruise_buttons or ev6_long or mixed_long) or
         not owner.allowed_latch or owner.pause_lateral or owner.pause_longitudinal or owner._fault_inhibit):
       return False
     settings = owner.settings
@@ -546,3 +609,57 @@ def pending_stock_angle_arm(CP, CS, sm, owner, *, now_ns, producer, acknowledged
                 not native.requestedLongitudinal and not native.longitudinalAllowed)
   except (AttributeError, KeyError, IndexError, TypeError, ValueError, OverflowError):
     return False
+
+
+def retain_stopped_eps_arm(feedback, sm, cp, cs, axis, now_ns, *, latched, arm_ns, producer):
+  from openpilot.cereal import log
+  from openpilot.starpilot.aol.runtime import AXIS_MAX_AGE_NS
+  from openpilot.starpilot.aol.transport_pause import _configured_transport_native
+
+  pending = getattr(feedback, '_stopped_eps_arm', None)
+  feedback._stopped_eps_arm = None
+  if not cs.steerFaultTemporary and pending is None:
+    return False
+  if (not latched or feedback.failed or feedback.paused or feedback.pending_event or
+      feedback.retention_started_ns or cs.steerFaultPermanent or not cs.canValid or cs.canTimeout or
+      cs.accFaulted or cs.doorOpen or cs.vehicleSensorsInvalid or cs.steeringDisengage or
+      cs.gearShifter not in (car.CarState.GearShifter.drive, car.CarState.GearShifter.sport,
+                            car.CarState.GearShifter.low, car.CarState.GearShifter.brake) or
+      str(axis.faultReason) != 'none' or axis.longitudinalActive or axis.desiredLongitudinal or
+      not producer or axis.intentProducerSessionId != producer or
+      not 0 < axis.sourceCarStateMonoTime <= axis.observedMonoTime <= now_ns or
+      now_ns - axis.sourceCarStateMonoTime > AXIS_MAX_AGE_NS):
+    return False
+  binding = (int(arm_ns), str(axis.sessionId), producer, int(axis.intentIntegrityEpoch))
+  if pending is None:
+    if (not cs.steerFaultTemporary or not cs.standstill or not cs.brakePressed or
+        not 0 < arm_ns <= now_ns <= arm_ns + AXIS_MAX_AGE_NS or
+        not qualified_classic_scc(cp, marked_only=True) or
+        axis.lateralActive or axis.desiredLateral):
+      return False
+  elif pending[:4] != binding or not 0 <= now_ns - pending[5] <= AXIS_MAX_AGE_NS:
+    return False
+  event_ns = int(sm.logMonoTime['onroadEvents'])
+  temporary = (log.OnroadEvent.EventName.steerTempUnavailable,
+               log.OnroadEvent.EventName.steerTempUnavailableSilent)
+  allowed = (*temporary, log.OnroadEvent.EventName.wrongCarMode,
+             log.OnroadEvent.EventName.preEnableStandstill, log.OnroadEvent.EventName.pcmDisable,
+             log.OnroadEvent.EventName.pedalPressed, log.OnroadEvent.EventName.gasPressedOverride,
+             log.OnroadEvent.EventName.steerOverride)
+  events = sm['onroadEvents']
+  if (not sm.seen['onroadEvents'] or not sm.valid['onroadEvents'] or not sm.alive['onroadEvents'] or
+      not 0 < event_ns <= now_ns or now_ns - event_ns > 1_500_000_000 or
+      any(e.name not in allowed or e.immediateDisable or e.softDisable and e.name not in temporary for e in events) or
+      cs.steerFaultTemporary and not any(e.name in temporary for e in events)):
+    return False
+  native = _configured_transport_native(sm, cp, str(axis.sessionId), now_ns,
+    require_longitudinal=False, allow_restricted_lateral=True)
+  if native is None or not native.pandaInventory or native.requestedLongitudinal or native.longitudinalAllowed:
+    return False
+  inventory = (native.pandaSerial, tuple(slot.hardwareSerial for slot in native.pandaInventory))
+  if pending is not None and inventory != pending[4]:
+    return False
+  if axis.lateralActive:
+    return False
+  feedback._stopped_eps_arm = (*binding, inventory, now_ns)
+  return True

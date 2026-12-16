@@ -31,26 +31,19 @@ def _diagnostic_mask(cp):
     if cp.brand == 'volkswagen':
       return _volkswagen_tt_mask(cp)
     if cp.brand == 'honda':
-      from opendbc.car.honda.stock_aol import qualified, CLASSIC_BOSCH, RADARLESS
+      from opendbc.car.honda.stock_aol import qualified, CLASSIC_BOSCH, RADARLESS, CANFD_STOCK
       if (cp.carFingerprint in CLASSIC_BOSCH and cp.openpilotLongitudinalControl) or str(cp.fingerprintSource) == 'fixed':
         return 0  # New alpha owner and explicit selection cannot borrow the recorded exception.
       from opendbc.car.honda.values import HondaFlags
       # Only the reported CAN2 interrupt-rate diagnostic is exempt. Qualification
       # requires a marked, supported, single-panda Bosch AOL configuration.
       # Other interrupt rates and mixed faults remain blocking.
-      return (1 << 3) if ((cp.carFingerprint in CLASSIC_BOSCH or cp.carFingerprint in RADARLESS) and
+      return (1 << 3) if ((cp.carFingerprint in CLASSIC_BOSCH or cp.carFingerprint in RADARLESS or
+                          cp.carFingerprint in CANFD_STOCK and len(cp.safetyConfigs) == 1 and
+                          str(cp.fingerprintSource) == 'fw') and
                          int(cp.flags) & int(HondaFlags.BOSCH) and qualified(cp, marked_only=True)) else 0
     if cp.brand == 'hyundai':
       from opendbc.car.hyundai.values import CAR, HyundaiFlags
-      if cp.carFingerprint == CAR.HYUNDAI_ELANTRA_2021:
-        from opendbc.car.hyundai.classic_scc_aol import qualified
-        # Firmware latches this IRQ diagnostic without revoking native authority.
-        # Limit compatibility to the recorded stock-SCC profile; keep raw faults;
-        # native permission, receive health, relay and heartbeat remain required.
-        recorded_flags = HyundaiFlags.SEND_LFA | HyundaiFlags.USE_FCA | HyundaiFlags.CHECKSUM_CRC8 | HyundaiFlags.HAS_LDA_BUTTON
-        return (1 << 2) if (str(cp.fingerprintSource) == 'fw' and int(cp.flags) == int(recorded_flags) and
-                           len(cp.safetyConfigs) == 1 and int(cp.safetyConfigs[0].safetyParam) == 0xC00 and
-                           cp.alternativeExperience == 32 and qualified(cp, marked_only=True)) else 0
       if cp.carFingerprint != CAR.HYUNDAI_SONATA_HYBRID:
         return 0
       from opendbc.car.hyundai.classic_scc_aol import qualified

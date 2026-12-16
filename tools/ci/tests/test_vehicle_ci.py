@@ -255,6 +255,7 @@ class TestVehicleCollection(unittest.TestCase):
                 for folder in ('opendbc_repo/opendbc/safety/tests', 'opendbc_repo/opendbc/bluepilot_lateral/safety/tests')
                 for path in (root / folder).glob('test_*.py')}
     expected.add('openpilot/starpilot/aol/tests/test_classic_startup_neutral_replacement.py')
+    expected.add('openpilot/starpilot/tests/test_ford_starpilot_ordering.py')
     self.assertEqual({target.split("::", 1)[0] for target in targets_for("safety-debug")}, expected)
     self.assertTrue(all(Path(target.split("::", 1)[0]).parent.name == "tests" for target in targets_for("safety-debug")))
 
@@ -398,6 +399,14 @@ class TestCar(unittest.TestCase):
     for log, variant in (("scons: up to date", "release"), (release, "debug"), (debug, "release")):
       with self.subTest(log=log, variant=variant), self.assertRaises(ValueError):
         compile_commands(log, variant)
+
+  def test_shard_groups_cover_every_lifecycle_shard_once(self):
+    for groups in (1, 4, 16):
+      indices = [index for group in range(groups) for index in run_vehicle_tests.shard_group_indices(group, groups, 16)]
+      self.assertEqual(sorted(indices), list(range(16)))
+    for group, groups in ((-1, 4), (4, 4), (0, 0), (0, 17)):
+      with self.subTest(group=group, groups=groups), self.assertRaises(ValueError):
+        run_vehicle_tests.shard_group_indices(group, groups, 16)
 
 
 if __name__ == "__main__":

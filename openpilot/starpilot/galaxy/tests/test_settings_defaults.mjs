@@ -1,7 +1,10 @@
 import assert from "node:assert/strict"
-import { SettingsFeed } from "../web/js/settings.js"
+import { SettingsFeed, SETTINGS_SECTIONS } from "../web/js/settings.js"
 import { GalaxySettingRow } from "../web/js/galaxy-setting-row.js"
 import { compile } from "../web/vendor/vue/vue.esm-browser.js"
+
+assert.deepEqual(SETTINGS_SECTIONS.find(section => section.id === 'lateral').pages,
+  ['aol', 'lane_change', 'lane', 'torque', 'torque/developer'], 'Developer Parameters stays last in the requested lateral order')
 
 const requests = [], updates = []
 const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve() }
@@ -30,13 +33,18 @@ feed.stop()
 assert.ok(GalaxySettingRow.emits.includes("reset-default"))
 
 const renderTemplate = compile(GalaxySettingRow.template, { decodeEntities: raw => raw })
-const rowContext = context => ({ ...context, presentedRow: GalaxySettingRow.computed.presentedRow.call(context) })
+const rowContext = context => {
+  // The computed values the row template reads; a lock shows only for a row marked as needing Alpha Long or the cable.
+  const lockKind = GalaxySettingRow.computed.lockKind.call(context)
+  return { ...context, lockKind, lockText: GalaxySettingRow.computed.lockText.call({ ...context, lockKind }),
+           presentedRow: GalaxySettingRow.computed.presentedRow.call(context) }
+}
 const render = (context, cache) => renderTemplate(rowContext(context), cache)
 function buttons(node) {
   if (!node || typeof node !== "object") return []
   return [...(node.type === "button" ? [node] : []), ...(Array.isArray(node.children) ? node.children.flatMap(buttons) : [])]
 }
-const context = { row, index: 2, control: "switch", currentValue: "Off", dimmed: false, locked: false, busy: false, updating: false,
+const context = { compact: false, row, index: 2, control: "switch", currentValue: "Off", dimmed: false, locked: false, busy: false, updating: false,
   showDefault: true, onSwitch: () => {}, $emit: (...args) => events.push(args) }
 const events = []
 const button = buttons(render(context, [])).find(node => node.children === "Default")

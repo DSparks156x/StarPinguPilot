@@ -12,7 +12,7 @@ from openpilot.starpilot.favorites.state import FavoriteAction
 from openpilot.starpilot.saved_document import commit_exact
 from openpilot.starpilot.saved_source import read_saved
 from openpilot.starpilot.ui.onroad_customization import (
-  MAX_BYTES, PARAM_KEY, STOPPED_TIMER_WIDGET, decode_document, default_document, validate_document,
+  MAX_BYTES, PARAM_KEY, STOPPED_TIMER_WIDGET, decode_document, default_document, set_show_max_speed, validate_document,
 )
 
 
@@ -30,7 +30,7 @@ def _max_speed():
     return document.get("showMaxSpeed", True) if profile == "large" else document["layouts"][profile]["max_speed"]["enabled"]
   def put(document, profile, value):
     if profile == "large":
-      document["showMaxSpeed"] = value
+      set_show_max_speed(document, value)
     else:
       document["layouts"][profile]["max_speed"]["enabled"] = value
   return get, put
@@ -57,7 +57,9 @@ TOGGLES = {
 
 
 def layout_actions(params, profile: str, authorized: Callable[[], bool],
-                   on_change: Callable[[], None] = lambda: None) -> dict[str, FavoriteAction]:
+                   on_change: Callable[[], None] = lambda: None, *, requested_keys=None) -> dict[str, FavoriteAction]:
+  if requested_keys is not None and not TOGGLES.keys() & requested_keys:
+    return {}
   raw, readable = read_saved(params, PARAM_KEY, MAX_BYTES)
   document = None
   if readable:
@@ -67,6 +69,8 @@ def layout_actions(params, profile: str, authorized: Callable[[], bool],
       document = None
   actions = {}
   for key, (label, (get, put), inverted, profiles) in TOGGLES.items():
+    if requested_keys is not None and key not in requested_keys:
+      continue
     supported = profile in profiles
     value = (get(document, profile) != inverted) if document is not None and supported else None
     reason = ("" if value is not None else "Only on the small UI" if not supported and profile == "large" else

@@ -77,6 +77,7 @@ class TestFastRequest(unittest.TestCase):
     module.set_consistent_flag = Mock()
     module.init_overlay = Mock()
     module.validate_revision = Mock()
+    module.validate_update_revision = Mock(return_value=False)
     module.AGNOS = False
     self.updater.target_branch = "SecretGoodStarPilot"
     self.updater._checked_branch = "SecretGoodStarPilot"
@@ -84,11 +85,11 @@ class TestFastRequest(unittest.TestCase):
     for failure in (False, True):
       with self.subTest(failure=failure):
         module.init_overlay.reset_mock()
-        module.validate_revision.reset_mock()
+        module.validate_update_revision.reset_mock()
         self.writes.clear()
         self.values.pop("LastUpdateTime", None)
         self.helper._control_request("download")
-        self.helper.sleep = Mock(side_effect=[None, StopLoop])
+        self.helper.sleep = Mock(side_effect=StopLoop)
         self.updated.system_time_valid = Mock(return_value=True)
         module.finalize_update = Mock(side_effect=RuntimeError("copy failed") if failure else None)
         self.updater.fetch_update.side_effect = actual.fetch_update
@@ -105,9 +106,9 @@ class TestFastRequest(unittest.TestCase):
         self.assertEqual("LastUpdateTime" in self.values, not failure)
         module.finalize_update.assert_called_once()
         module.init_overlay.assert_called_once_with()
-        self.assertEqual(module.validate_revision.call_args_list, [
-          mock.call(module.OVERLAY_MERGED, 'a' * 40),
-          mock.call(module.OVERLAY_MERGED, 'HEAD'),
+        self.assertEqual(module.validate_update_revision.call_args_list, [
+          mock.call(module.OVERLAY_MERGED, 'a' * 40, 'SecretGoodStarPilot'),
+          mock.call(module.OVERLAY_MERGED, 'HEAD', 'SecretGoodStarPilot'),
         ])
 
   def test_fast_request_skips_staging_and_startup_delay(self):
@@ -132,8 +133,10 @@ class TestFastRequest(unittest.TestCase):
   def test_long_failure_remains_readable_by_galaxy(self):
     self.updater.fast_update.side_effect = RuntimeError('download failed: ' + 'é' * 5000)
     self.run_cycle()
-    self.assertLessEqual(len(self.values['LastUpdateException'].encode('utf-8')), 4096)
-    self.assertTrue(self.values['LastUpdateException'].startswith('download failed: '))
+    message = self.values['LastUpdateException']
+    assert isinstance(message, str)
+    self.assertLessEqual(len(message.encode('utf-8')), 4096)
+    self.assertTrue(message.startswith('download failed: '))
     self.assertEqual(self.values['UpdaterState'], 'idle')
 
   def test_success_waits_for_manager_restart(self):

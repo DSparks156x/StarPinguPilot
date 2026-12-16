@@ -13,11 +13,11 @@ PROFILES = {
 }
 
 
-def _camry_radar_bus(candidate, bus, messages):
-  # The 2018–20 Camry exposes an independent eight-byte 2FF stream alongside
+def _cluster_radar_bus(candidate, bus, messages):
+  # The 2018–20 Camry and 2017–20 C-HR expose an independent eight-byte 2FF stream alongside
   # its six cluster-radar frames on bus1 (cluster_radar.CLUSTERS). It is not
   # the four-byte filter advertisement or a bus0 smartDSU status source.
-  return (candidate == CAR.TOYOTA_CAMRY and bus == 1 and messages.get(0x2FF) == 8 and
+  return (candidate in (CAR.TOYOTA_CAMRY, CAR.TOYOTA_CHR) and bus == 1 and messages.get(0x2FF) == 8 and
           all(messages.get(address) == 8 for address in range(0x680, 0x686)))
 
 
@@ -27,14 +27,18 @@ def hardware_supported(candidate, fingerprint):
   # Radar filters can use a four-byte 2FF advertisement, as observed on
   # the 2025 RAV4. This is distinct from legacy eight-byte SDSU status.
   # Panda discovery may also expose its forwarded camera-bus copy.
+  # The newer RAV4 can have a separate bus-1 radar with an eight-byte 201
+  # heartbeat. Toyota pedal feedback uses a six-byte 201.
   if (candidate in PROFILES and fingerprint.get(0, {}).get(0x2FF) == 4 and
-      not any(address in messages for messages in fingerprint.values() for address in (0x201, 0x2AA)) and
-      all((bus in (0, 2) and messages[0x2FF] == 4) or _camry_radar_bus(candidate, bus, messages)
+      not any(0x2AA in messages or
+              (0x201 in messages and not (candidate == CAR.TOYOTA_RAV4_TSS2_2023 and bus == 1 and messages[0x201] == 8))
+              for bus, messages in fingerprint.items()) and
+      all((bus in (0, 2) and messages[0x2FF] == 4) or _cluster_radar_bus(candidate, bus, messages)
           for bus, messages in fingerprint.items() if 0x2FF in messages)):
     return True
   return (candidate in PROFILES and fingerprint.get(0, {}).get(0x2AA) == 8 and
           all(bus in (0, 2) and frames[0x2AA] == 8 for bus, frames in fingerprint.items() if 0x2AA in frames) and
-          not any(0x201 in frames or 0x2FF in frames and not _camry_radar_bus(candidate, bus, frames)
+          not any(0x201 in frames or 0x2FF in frames and not _cluster_radar_bus(candidate, bus, frames)
                   for bus, frames in fingerprint.items()))
 
 
@@ -47,6 +51,17 @@ def configured(cp):
               cp.steerControlType == profile[0] and len(cp.safetyConfigs) == 1 and
               cp.safetyConfigs[0].safetyModel == structs.CarParams.SafetyModel.toyota and
               cp.safetyConfigs[0].safetyParam == (profile[1] if cp.openpilotLongitudinalControl else profile[2]))
+
+
+def camry_se_idle_contract(cp):
+  if (cp.carFingerprint != CAR.TOYOTA_CAMRY or not cp.openpilotLongitudinalControl or
+      not cp.pcmCruise or cp.passive or cp.dashcamOnly or cp.notCar or
+      not cp.flags & ToyotaFlags.FILTER_BUTTONS or cp.flags & (ToyotaFlags.HYBRID | ToyotaFlags.GAS_INTERCEPTOR) or
+      not configured(cp)):
+    return False
+  firmware = {(str(fw.ecu), fw.address, bytes(fw.fwVersion)) for fw in cp.carFw}
+  return {("engine", 0x700, b"\x018966333P4700\x00\x00\x00\x00"),
+          ("dsu", 0x791, b"8821F0601300    ")} <= firmware
 
 
 def prepare_stock(cp):

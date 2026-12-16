@@ -195,35 +195,35 @@ class ClockEditor(Widget):
       return
     self._moving = None
     self._offset = self._velocity = 0.0
-    self._pressed = next((index for index, rect in enumerate(self._wheels) if rl.check_collision_point_rec(pos, rect)), None)
+    self._pressed = next((index for index, rect in enumerate(self._wheels) if rl.check_collision_point_rec(rl.Vector2(pos.x, pos.y), rect)), None)
     if self._pressed is None:
       self._pressed = next((action for rect, action in ((self._cancel_button, 'cancel'), (self._save_button, 'save'))
-                            if rl.check_collision_point_rec(pos, rect)), None)
-    if self._pressed is None and self._ambiguous() and rl.check_collision_point_rec(pos, self._fold_button):
+                            if rl.check_collision_point_rec(rl.Vector2(pos.x, pos.y), rect)), None)
+    if self._pressed is None and self._ambiguous() and rl.check_collision_point_rec(rl.Vector2(pos.x, pos.y), self._fold_button):
       self._pressed = 'fold'
     self._start_y = self._last_y = pos.y
     self._last_t = self._last_motion = 0.0
     self._dragged = False
     self._keyboard_focus = False
 
-  def _handle_mouse_event(self, event):
+  def _handle_mouse_event(self, mouse_event):
     if not isinstance(self._pressed, int):
       return
-    if event.left_pressed:
-      self._last_t = self._last_motion = event.t
+    if mouse_event.left_pressed:
+      self._last_t = self._last_motion = mouse_event.t
       return
-    delta = event.pos.y - self._last_y
-    self._dragged |= abs(event.pos.y - self._start_y) > 12 * self._scale
+    delta = mouse_event.pos.y - self._last_y
+    self._dragged |= abs(mouse_event.pos.y - self._start_y) > 12 * self._scale
     if delta:
       self._scroll(self._pressed, delta)
-      elapsed = event.t - self._last_t
+      elapsed = mouse_event.t - self._last_t
       if 0 < elapsed < 0.15:
         self._velocity = max(-1600 * self._scale, min(1600 * self._scale, delta / elapsed))
-      self._last_motion = event.t
-    self._last_y, self._last_t = event.pos.y, event.t
-    if event.left_released and event.t - self._last_motion > 0.12:
+      self._last_motion = mouse_event.t
+    self._last_y, self._last_t = mouse_event.pos.y, mouse_event.t
+    if mouse_event.left_released and mouse_event.t - self._last_motion > 0.12:
       self._velocity = 0.0
-    if event.left_released and not rl.check_collision_point_rec(event.pos, self._rect):
+    if mouse_event.left_released and not rl.check_collision_point_rec(rl.Vector2(mouse_event.pos.x, mouse_event.pos.y), self._rect):
       self._pressed = None
       self._offset = self._velocity = 0.0
 
@@ -237,11 +237,11 @@ class ClockEditor(Widget):
         self._change(pressed, round((pos.y - wheel.y - wheel.height / 2) / self._row_height))
         self._offset = 0.0
       self._focus = pressed
-    elif pressed == 'cancel' and rl.check_collision_point_rec(pos, self._cancel_button):
+    elif pressed == 'cancel' and rl.check_collision_point_rec(rl.Vector2(pos.x, pos.y), self._cancel_button):
       self._cancel()
-    elif pressed == 'save' and rl.check_collision_point_rec(pos, self._save_button):
+    elif pressed == 'save' and rl.check_collision_point_rec(rl.Vector2(pos.x, pos.y), self._save_button):
       self._save()
-    elif pressed == 'fold' and self._ambiguous() and rl.check_collision_point_rec(pos, self._fold_button):
+    elif pressed == 'fold' and self._ambiguous() and rl.check_collision_point_rec(rl.Vector2(pos.x, pos.y), self._fold_button):
       self._toggle_fold()
 
   def _render(self, rect):

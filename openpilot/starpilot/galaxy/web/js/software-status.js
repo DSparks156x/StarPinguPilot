@@ -1,17 +1,20 @@
+import { WikiHelp } from './wiki-help.js'
+import { SystemMaintenance } from "./system-maintenance.js"
 import { DriveStatePanel } from "./drive-state.js"
 import { GxDialog } from "./dialog.js"
 import { GxState } from "./state.js"
 import { GxNotice } from "./notice.js"
-import { ToggleBackup } from "./toggle-backup.js"
 import { GalaxySelect } from "./galaxy-select.js"
 import { GalaxySettingRow, switchRow } from "./galaxy-setting-row.js"
-import { RouteCleanup } from "./route-cleanup.js"
+import { requestJson } from "./startup.js"
 
-const ACTIONS = new Set(["check", "download", "select", "install", "preferences", "install-preferences", "update", "fast", "rollback", "versions", "version", "download-version"])
+const ACTIONS = new Set(["check", "download", "select", "install", "preferences", "update-anyway", "update", "fast", "rollback", "versions", "version", "download-version"])
 const REQUEST_STATES = new Set(["pending", "complete", "failed"])
 const UPDATER_ACTIVE = new Set(["checking...", "downloading...", "finalizing update...", "updating..."])
-const PRIMARY_BRANCH_LABELS = { StarPilot: "Stable — StarPilot", Dom: "Development — Dom" }
+const PRIMARY_BRANCH_LABELS = { stable: "Stable", testing: "Testing", StarPilot: "Stable — StarPilot (legacy name)", Dom: "Testing — Dom (legacy name)" }
 const PRIMARY_BRANCH_HELP = {
+  stable: "Stable releases. Recommended for most users.",
+  testing: "Latest features and fixes for testing. May introduce bugs.",
   StarPilot: "Stable releases. Recommended for most users.",
   Dom: "Latest features and fixes under development. Updates regularly and may introduce bugs.",
 }
@@ -44,12 +47,7 @@ export function validSoftwareSnapshot(data) {
     (request?.selectedCommit === undefined || /^[0-9a-f]{40}$/.test(request.selectedCommit)) &&
     (operations.canRollback === undefined || typeof operations.canRollback === "boolean") &&
     (operations.automaticDownloads === undefined || flag(operations.automaticDownloads)) &&
-    (operations.automaticInstalls === undefined || flag(operations.automaticInstalls)) &&
     (operations.preparedCommit === undefined || operations.preparedCommit === null || /^[0-9a-f]{40}$/.test(operations.preparedCommit)) &&
-    (operations.nextRestartAt === undefined || text(operations.nextRestartAt)) &&
-    (operations.restartSchedule === undefined || typeof operations.restartSchedule === 'string' && operations.restartSchedule.length <= 128) &&
-    (operations.installPreferenceRevision === undefined || operations.installPreferenceRevision === null || /^[0-9a-f]{32}$/.test(operations.installPreferenceRevision)) &&
-    (operations.restartTimezone === undefined || text(operations.restartTimezone)) &&
     (operations.canConfigure === undefined || typeof operations.canConfigure === "boolean") &&
     (operations.history === undefined || validHistory(operations.history)) &&
     [operations.canCheck, operations.canDownload, operations.canSelect, operations.canInstall].every((value) => typeof value === "boolean") &&
@@ -68,7 +66,7 @@ export function softwareProgress(updater, operations = {}) {
     "finalizing update...": "Preparing update", "updating...": "Updating software",
     checking: "Checking for updates", downloading: "Downloading update", finalizing: "Preparing update",
     preparing: "Preparing update", fetching: "Downloading update", validating: "Validating update",
-    applying: "Applying update", submodules: "Preparing dependencies", rebooting: "Restarting device",
+    agnos: "Downloading and installing AGNOS", applying: "Applying update", submodules: "Preparing dependencies", rebooting: "Restarting device",
     complete: "Update complete", error: "Update failed", unavailable: "Updater status unavailable", timed_out: "Update is taking longer than expected" }
   if (!active && (!stage || ["idle", "unknown"].includes(stage))) return null
   const percent = Number.isFinite(progress?.percent) && progress.percent >= 0 && progress.percent <= 100 ? progress.percent : null
@@ -112,12 +110,14 @@ export class SoftwareStatusFeed {
     this.error = ""
     this.startupFailures = 0
     this.waitingForStatus = false
+    this.updateStatusMisses = 0
   }
 
   emit(status) {
     if (this.installBaseline && this.connectionLost) this.restarting(this.installBaseline)
     this.publish({ status, data: this.data, busy: this.busy, uncertain: this.uncertain,
-    notice: this.notice, error: this.error, submittingAction: this.mutating ? this.submittingAction : null }) }
+    notice: this.notice, error: this.error, refreshingStatus: this.updateStatusMisses > 0,
+    submittingAction: this.mutating ? this.submittingAction : null }) }
 
   stop() {
     this.active = false
@@ -132,6 +132,7 @@ export class SoftwareStatusFeed {
     this.notice = this.error = ""
     this.startupFailures = 0
     this.waitingForStatus = false
+    this.updateStatusMisses = 0
     this.emit("idle")
   }
 
@@ -149,6 +150,19 @@ export class SoftwareStatusFeed {
       this.pollTimer = null
       if (this.active && generation === this.generation) this.load()
     }, delay ?? (this.needsRapidPoll() ? 1000 : 5000))
+  }
+
+  deferUpdateStatus() {
+    if (!this.data || !(this.installBaseline || this.uncertain || this.data.operations?.request?.state === "pending" ||
+                        UPDATER_ACTIVE.has(this.data.updater?.state))) return false
+    this.updateStatusMisses++
+    this.error = ""
+    return true
+  }
+
+  retryDelay() {
+    if (this.updateStatusMisses) return 2000 * 2 ** Math.min(this.updateStatusMisses - 1, 2)
+    return this.error ? 2000 : null
   }
 
   async run(body = null) {
@@ -175,10 +189,10 @@ export class SoftwareStatusFeed {
       this.blocked = true
       this.connectionLost = true
       if (body !== null) { this.uncertain = true; this.uncertainAction = body }
-      this.error = body !== null ? "The request timed out. Its result is unknown; wait for a fresh status before trying another action." :
-        "Software status timed out. Refresh to try again."
+      if (body !== null) this.error = "The request timed out. Its result is unknown; wait for a fresh status before trying another action."
+      else if (!this.deferUpdateStatus()) this.error = "Software status timed out. Refresh to try again."
       this.emit(this.data ? "ready" : "unavailable")
-      this.schedulePoll(2000)
+      this.schedulePoll(this.retryDelay())
     }, 5000)
     let reachedServer = false
     try {
@@ -215,27 +229,44 @@ export class SoftwareStatusFeed {
         error.connectionLost = payload === null
         throw error
       }
+      if (body === null && payload.operations?.updaterAvailable === false &&
+          payload.operations.progress?.stage === "unavailable" &&
+          !["complete", "failed"].includes(payload.operations.request?.state) &&
+          payload.installed.commit === this.data?.installed.commit && payload.installed.branch === this.data?.installed.branch &&
+          this.deferUpdateStatus()) {
+        this.blocked = true
+        if (this.installBaseline && this.updateStatusMisses > 1) this.restarting(this.installBaseline)
+        return null
+      }
       const previous = this.data
       this.data = payload.operations === undefined ? { ...payload, operations: unavailableOperations() } : payload
       if (this.data.operations.history === undefined && previous?.operations?.history &&
           previous.installed.commit === this.data.installed.commit && previous.operations.selectedTarget === this.data.operations.selectedTarget)
         this.data.operations = { ...this.data.operations, history: previous.operations.history }
+      const automaticRequest = this.data.operations.request
+      if (!this.installBaseline && automaticRequest?.action === 'download' && automaticRequest.state !== 'failed' &&
+          (automaticRequest.state === 'pending' || this.data.operations.progress?.stage === 'rebooting' ||
+           this.data.operations.preparedCommit && this.data.operations.preparedCommit !== this.data.installed.commit)) {
+        this.installBaseline = {commit:this.data.installed.commit,branch:this.data.installed.branch,
+          target:automaticRequest.target,action:'download'}
+        this.preparing(this.installBaseline)
+      }
       this.attempted = true
       this.blocked = false
       this.startupFailures = 0
       this.waitingForStatus = false
+      this.updateStatusMisses = 0
       if (body !== null) {
         this.uncertain = false
         this.uncertainAction = null
         this.actionPriorRequestId = null
-        if (["update", "fast", "rollback", "version"].includes(body.action)) {
+        if (["download", "update-anyway", "update", "fast", "rollback", "version"].includes(body.action)) {
           this.notice = `Updating ${body.branch}. Waiting for completion or reconnect.`
         } else if (body.action === "install") {
           this.installBaseline = this.installBaseline || { commit: payload.installed.commit, branch: payload.installed.branch, target: body.branch }
           this.notice = "Restart requested. Waiting to reconnect and verify the installed build."
         } else this.notice = body.action === "select" ? `Target branch set to ${body.branch}. Check and download the update when ready.` :
-          body.action === "preferences" ? "Automatic download preference saved." :
-          body.action === "install-preferences" ? "Automatic install preferences saved." : ""
+          body.action === "preferences" ? "Automatic download preference saved." : ""
       } else {
         const observed = payload.operations.request
         const requestObserved = !!observed && !!this.uncertainAction && observed.action === this.uncertainAction.action &&
@@ -246,17 +277,12 @@ export class SoftwareStatusFeed {
           payload.operations.selectedTarget === this.uncertainAction.branch
         const preferenceObserved = this.uncertainAction?.action === "preferences" &&
           payload.operations.automaticDownloads === this.uncertainAction.automaticDownloads
-        const installPreferenceObserved = this.uncertainAction?.action === 'install-preferences' &&
-          payload.operations.automaticInstalls === this.uncertainAction.automaticInstalls &&
-          payload.operations.restartSchedule === this.uncertainAction.restartSchedule &&
-          payload.operations.restartTimezone === this.uncertainAction.restartTimezone &&
-          payload.operations.installPreferenceRevision !== this.uncertainAction.expectedRevision
-        if (this.uncertain && (requestObserved || selectionObserved || preferenceObserved || installPreferenceObserved)) {
+        if (this.uncertain && (requestObserved || selectionObserved || preferenceObserved)) {
           this.uncertain = false
           this.uncertainAction = null
           this.actionPriorRequestId = null
         }
-        if (["update", "fast", "version"].includes(this.installBaseline?.action) && observed?.action === this.installBaseline.action && observed.target === this.installBaseline.target &&
+        if (["download", "update-anyway", "update", "fast", "version"].includes(this.installBaseline?.action) && observed?.action === this.installBaseline.action && observed.target === this.installBaseline.target &&
             (!this.installBaseline.selectedCommit || observed.selectedCommit === this.installBaseline.selectedCommit) &&
             ["complete", "failed"].includes(observed.state)) {
           if (observed.state === "failed" || observed.outcome === "up_to_date") {
@@ -296,12 +322,15 @@ export class SoftwareStatusFeed {
         if (body !== null) {
           this.uncertain = !error?.rejected
           this.uncertainAction = this.uncertain ? body : null
-          if (error?.rejected && ["install", "update", "fast", "rollback", "version"].includes(body.action)) {
+          if (error?.rejected && ["download", "install", "update-anyway", "update", "fast", "rollback", "version"].includes(body.action)) {
             this.installBaseline = null
             this.cancelPreparation()
           }
         }
-        this.error = error?.message || "Software request failed. Refresh to try again."
+        if (!(body === null && (this.connectionLost || error?.startupUnavailable) && this.deferUpdateStatus())) {
+          this.updateStatusMisses = 0
+          this.error = error?.message || "Software request failed. Refresh to try again."
+        }
         this.emit(this.data ? "ready" : this.attempted ? "unavailable" : "loading")
       }
       return null
@@ -311,7 +340,7 @@ export class SoftwareStatusFeed {
         this.controller = this.timeout = null
         this.busy = this.mutating = false
         this.emit(this.data ? "ready" : this.waitingForStatus ? "loading" : "unavailable")
-        this.schedulePoll(this.error ? 2000 : null)
+        this.schedulePoll(this.retryDelay())
       }
     }
   }
@@ -325,22 +354,15 @@ export class SoftwareStatusFeed {
       expectedAutomaticDownloads: this.data.operations.automaticDownloads })
   }
 
-  configureInstallPreferences(enabled, schedule, timezone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
-    if (!this.active || this.mutating || this.blocked || this.uncertain || this.data?.operations?.canConfigure !== true ||
-        typeof enabled !== 'boolean' || typeof schedule !== 'string') return null
-    return this.run({action:'install-preferences', automaticInstalls:enabled, restartSchedule:schedule.trim().split(/\s+/).join(' '),
-      expectedRevision:this.data.operations.installPreferenceRevision, restartTimezone:timezone})
-  }
-
   action(action, branch = null, selection = null) {
     const operations = this.data?.operations
-    const capability = { check: "canCheck", download: "canDownload", select: "canSelect", install: "canInstall", update: "canFastUpdate", fast: "canFastUpdate", rollback: "canRollback", versions: "canCheck", version: "canFastUpdate", "download-version": "canFastUpdate" }[action]
+    const capability = { check: "canCheck", download: "canDownload", select: "canSelect", install: "canInstall", "update-anyway": "canUpdateAnyway", update: "canFastUpdate", fast: "canFastUpdate", rollback: "canRollback", versions: "canCheck", version: "canFastUpdate", "download-version": "canFastUpdate" }[action]
     if (!this.active || !capability || this.mutating || this.blocked || this.uncertain || !operations?.parked ||
         operations[capability] !== true || operations.request?.state === "pending" &&
         !(["check", "versions"].includes(action) && ["download", "download-version"].includes(operations.request.action))) return null
     if (action === "select" && (branch === "other:" || !operations.availableBranches.includes(branch) || branch === operations.selectedTarget)) return null
     if (["download", "install"].includes(action) && (!branch || branch !== operations.selectedTarget)) return null
-    if (["update", "fast", "versions", "version", "download-version"].includes(action) && (!branch || branch !== this.data.installed.branch && !operations.availableBranches.includes(branch))) return null
+    if (["update-anyway", "update", "fast", "versions", "version", "download-version"].includes(action) && (!branch || branch !== this.data.installed.branch && !operations.availableBranches.includes(branch))) return null
     if (action === "rollback" && branch !== this.data.installed.branch) return null
     if (["version", "download-version"].includes(action)) {
       if (selection?.expectedCommit !== this.data.installed.commit || !/^[0-9a-f]{40}$/.test(selection?.selectedCommit) ||
@@ -355,7 +377,7 @@ export class SoftwareStatusFeed {
     if (action === "install") this.installBaseline = { commit: this.data.installed.commit,
       branch: this.data.installed.branch, target: branch, action,
       ...(selection?.selectedCommit ? { selectedCommit: selection.selectedCommit } : {}) }
-    if (["update", "fast", "rollback", "version"].includes(action)) this.installBaseline = { commit: this.data.installed.commit, branch: this.data.installed.branch, target: branch, action, ...(action === "version" ? { selectedCommit: selection.selectedCommit } : {}) }
+    if (["download", "update-anyway", "update", "fast", "rollback", "version"].includes(action)) this.installBaseline = { commit: this.data.installed.commit, branch: this.data.installed.branch, target: branch, action, ...(action === "version" ? { selectedCommit: selection.selectedCommit } : {}) }
     if (this.installBaseline) this.preparing(this.installBaseline)
     if (["version", "download-version"].includes(action) || action === "install" && selection?.selectedCommit) return this.run({ action, branch, expectedCommit: selection.expectedCommit, selectedCommit: selection.selectedCommit })
     return this.run(action === "check" ? { action } : { action, branch })
@@ -363,19 +385,16 @@ export class SoftwareStatusFeed {
 }
 
 export const SoftwarePage = {
-  components: { DriveStatePanel, GxDialog, GxState, GxNotice, GalaxySelect, GalaxySettingRow, ToggleBackup, RouteCleanup },
+  components: { WikiHelp, DriveStatePanel, GxDialog, GxState, GxNotice, GalaxySelect, GalaxySettingRow, SystemMaintenance },
   name: "SoftwarePage",
   props: { mode: { type: String, required: true }, unauthorized: { type: Function, required: true }, restarting: { type: Function, default: () => {} },
     preparing: { type: Function, default: () => {} }, cancelPreparation: { type: Function, default: () => {} } },
-  data: () => ({ status: "idle", data: null, busy: false, uncertain: false, notice: "", error: "", submittingAction: null,
-    initialChecking: true, draftBranch: "", primaryChoice: "", draftTouched: false, dialog: null, newerVersionLimit: 2, olderVersionLimit: 1, collapsedOlderLimit: 0, version: "", restartCronFields: ["0", "0", "*", "*", "*"], scheduleTouched: false, restartTimezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+  data: () => ({ status: "idle", data: null, busy: false, uncertain: false, notice: "", error: "", refreshingStatus: false, submittingAction: null,
+    restartState: "", restartError: "",
+    initialChecking: true, draftBranch: "", primaryChoice: "", draftTouched: false, dialog: null, newerVersionLimit: 2, olderVersionLimit: 1, collapsedOlderLimit: 0, version: "" }),
   created() {
     this.feed = new SoftwareStatusFeed({ includeHistory: false, publish: (update) => {
       Object.assign(this.$data, update)
-      if (update.data?.operations.restartSchedule && !this.scheduleTouched) {
-        this.restartCronFields = update.data.operations.restartSchedule.split(' ')
-        this.restartTimezone = update.data.operations.restartTimezone || Intl.DateTimeFormat().resolvedOptions().timeZone
-      }
       if (update.data && !this.draftTouched) this.syncDraftBranch(update.data.operations.selectedTarget)
     }, unauthorized: this.unauthorized, restarting: this.restarting,
     preparing: this.preparing, cancelPreparation: this.cancelPreparation })
@@ -391,12 +410,6 @@ export const SoftwarePage = {
   beforeUnmount() { this.feed.stop() },
   computed: {
     operations() { return this.data?.operations },
-    restartScheduleChanged() { return this.restartCronFields.join(' ') !== this.operations?.restartSchedule ||
-      this.restartTimezone !== this.operations?.restartTimezone },
-    restartTimezones() {
-      return [...new Set(["UTC", this.restartTimezone, this.operations?.restartTimezone,
-        Intl.DateTimeFormat().resolvedOptions().timeZone, ...(Intl.supportedValuesOf?.("timeZone") || [])].filter(Boolean))].sort()
-    },
     reportedProgress() { return softwareProgress(this.data?.updater, this.operations) },
     metadataProgress() {
       const check = this.data?.updater.fast?.check
@@ -414,18 +427,27 @@ export const SoftwarePage = {
       if (this.backgroundProgress) return null
       if (progress?.active) return progress
       if (progress?.failed) return null
-      if (this.initialChecking || this.busy || this.pending || this.uncertain) return {
+      if (this.initialChecking || this.busy || this.pending || this.uncertain || this.refreshingStatus) return {
         active: true, percent: null, label: this.initialChecking || this.operations?.request?.action === "check" ?
-          "Checking for updates" : this.requestMessage(this.operations?.request) || "Reading update status", detail: "" }
+          "Checking for updates" : this.requestMessage(this.operations?.request) ||
+          (this.refreshingStatus ? "Updating software" : "Reading update status"), detail: "" }
       return null
     },
     updateAvailable() { return this.data?.updater.targetChangeFound === true || this.data?.updater?.finalizedUpdateReady === true },
+    branchChanging() {
+      return !!this.draftBranch && !!this.data?.installed.branch && this.draftBranch !== this.data.installed.branch
+    },
     osUpdateRequired() { return this.data?.updater.osUpdate?.required === true &&
       this.data.updater.osUpdate.branch === (this.draftBranch || this.operations?.selectedTarget) &&
       this.data.updater.osUpdate.branch === this.data.updater.targetBranch },
     canUpdate() {
-      if (this.data?.updater?.finalizedUpdateReady && this.draftBranch === this.operations?.selectedTarget) return this.operations.canInstall
+      if (this.operations?.canInstall && this.draftBranch === this.operations.selectedTarget) return true
+      if (!this.updateAvailable && !this.branchChanging) return false
       return this.operations?.canFastUpdate === true && this.branchOptions.some(branch => branch.name === this.draftBranch && branch.available)
+    },
+    stagedDownloadAt() {
+      return this.data?.updater.finalizedUpdateReady && this.operations?.preparedCommit &&
+        this.operations.preparedCommit !== this.data?.installed.commit ? this.data.updater.lastFetchAt : null
     },
     updateBanner() {
       const request = this.operations?.request
@@ -451,15 +473,26 @@ export const SoftwarePage = {
     },
     commitUrl() { return this.repositoryUrl && /^[0-9a-f]{7,40}$/.test(this.data?.installed.commit || "") ? `${this.repositoryUrl}/commit/${this.data.installed.commit}` : "" },
     pending() { return this.operations?.request?.state === "pending" },
-    actionUnavailable() { return this.uncertain || this.pending || !!this.error || !this.operations?.parked },
-    actionDisabled() { return this.busy || this.actionUnavailable },
-    metadataActionDisabled() { return this.busy || this.uncertain || !!this.error || !this.operations?.parked },
+    actionUnavailable() { return this.uncertain || this.pending || this.refreshingStatus || !!this.error || !this.operations?.parked },
+    actionDisabled() { return this.busy || !!this.restartState || this.actionUnavailable },
+    metadataActionDisabled() { return this.busy || this.uncertain || this.refreshingStatus || !!this.error || !this.operations?.parked },
     branchOptions() {
       const available = this.operations?.availableBranches || []
       return [...new Set([this.operations?.selectedTarget, this.data?.installed.branch, this.previousVersion?.branch, ...available].filter(branch => branch && branch !== "other:"))]
         .map(name => ({ name, available: available.includes(name) || name === this.data?.installed.branch }))
     },
-    otherBranches() { return this.branchOptions.filter(branch => !['StarPilot', 'Dom'].includes(branch.name)) },
+    primaryBranches() {
+      if (this.operations?.branchChoices) return this.operations.branchChoices.primary.map(branch => branch.name)
+      const available = name => this.branchOptions.some(branch => branch.name === name && branch.available)
+      return [['stable', 'StarPilot'], ['testing', 'Dom']].map(([name, legacy]) => available(name) ? name : available(legacy) ? legacy : name)
+    },
+    otherBranches() {
+      const available = this.operations?.branchChoices?.other ||
+        this.branchOptions.filter(branch => branch.available && !this.primaryBranches.includes(branch.name)).map(branch => branch.name)
+      const current = this.draftBranch && !this.primaryBranches.includes(this.draftBranch) ? [this.draftBranch] : []
+      return [...new Set([...available, ...current])].map(name => ({name, available: available.includes(name)}))
+        .sort((a, b) => a.name.localeCompare(b.name))
+    },
     hasInstalledVersion() {
       const recent = this.operations?.history?.recent
       return this.draftBranch === this.data?.installed.branch ||
@@ -558,32 +591,21 @@ export const SoftwarePage = {
   },
   methods: {
     switchRow,
-    configureAutomaticInstalls(enabled) {
-      return this.feed.configureInstallPreferences(enabled, this.operations.restartSchedule || '0 0 * * *', this.operations.restartTimezone || this.restartTimezone)
-    },
-    async saveRestartSchedule() {
-      const result = await this.feed.configureInstallPreferences(this.operations.automaticInstalls === true, this.restartCronFields.join(' '), this.restartTimezone)
-      if (result) {
-        this.scheduleTouched = false
-        this.restartCronFields = result.operations.restartSchedule.split(' ')
-        this.restartTimezone = result.operations.restartTimezone
-      }
-    },
     syncDraftBranch(branch) {
       this.draftBranch = branch || this.data?.installed.branch || ""
-      this.primaryChoice = ['StarPilot', 'Dom'].includes(this.draftBranch) ? this.draftBranch : this.draftBranch ? 'other:' : ''
+      this.primaryChoice = this.primaryBranches.includes(this.draftBranch) ? this.draftBranch : this.draftBranch ? 'other:' : ''
     },
     onPrimaryBranchChange() {
       this.draftTouched = true
       if (this.primaryChoice === 'other:') {
-        if (['StarPilot', 'Dom'].includes(this.draftBranch)) this.draftBranch = ''
+        if (this.primaryBranches.includes(this.draftBranch)) this.draftBranch = ''
         return
       }
       this.draftBranch = this.primaryChoice
       return this.changeBranch()
     },
     async changeBranch() {
-      this.primaryChoice = ['StarPilot', 'Dom'].includes(this.draftBranch) ? this.draftBranch : 'other:'
+      this.primaryChoice = this.primaryBranches.includes(this.draftBranch) ? this.draftBranch : 'other:'
       this.draftTouched = true
       this.version = ""
       this.newerVersionLimit = 2; this.olderVersionLimit = 1; this.collapsedOlderLimit = 0
@@ -610,7 +632,7 @@ export const SoftwarePage = {
     requestMessage(request) {
       if (!request) return ""
       if (request.state === "failed") return request.error || "Update request failed. Refresh and try again."
-      if (["update", "fast", "rollback", "version"].includes(request.action)) return request.state === "pending" ? `Updating ${request.target}…` :
+      if (["download", "update-anyway", "update", "fast", "rollback", "version"].includes(request.action)) return request.state === "pending" ? `Updating ${request.target}…` :
         request.outcome === "up_to_date" ? "Installed branch is already up to date. No restart needed." :
         "Update installed. Waiting to reconnect and verify the installed build."
       if (request.action === "download-version") return request.state === "pending" ? "Downloading selected version…" : "Downloaded · Ready to install"
@@ -622,10 +644,11 @@ export const SoftwarePage = {
     askUpdate() {
       const branch = this.draftBranch || this.operations?.selectedTarget || this.data?.installed?.branch
       if (this.actionDisabled || !branch) return
-      if (this.data?.updater?.finalizedUpdateReady && branch === this.operations?.selectedTarget) return this.askInstall()
+      if (this.operations?.canInstall && branch === this.operations.selectedTarget) return this.askInstall()
       if (this.operations?.canFastUpdate !== true) return
-      this.dialog = { action: "update", branch, title: "Update software",
-        message: `Install the latest version of ${branch} and restart?`, label: "Update & restart" }
+      const switching = this.branchChanging
+      this.dialog = { action: "update", branch, title: switching ? "Switch software branch" : "Update software",
+        message: `Install the latest version of ${branch} and restart?`, label: switching ? "Switch & restart" : "Update & restart" }
     },
     loadHistory(event) {
       if (!event.target.open || this.operations?.history || this.busy) return
@@ -659,11 +682,34 @@ export const SoftwarePage = {
       this.dialog = { action: "install", branch: this.operations.selectedTarget, title: "Restart and install update",
         message: `Restart the device to install the finalized update for ${this.operations.selectedTarget}? Keep the vehicle parked and the device accessible.`, label: "Restart & install" }
     },
+    askRestart() {
+      if (this.actionDisabled) return
+      this.dialog = { action: "restart", title: "Restart device?",
+        message: "Galaxy will disconnect briefly. If an update is ready, it may install during the restart.", label: "Restart device" }
+    },
+    async restartDevice() {
+      if (this.actionDisabled) return
+      this.restartState = "sending"
+      this.restartError = ""
+      try {
+        const result = await requestJson("./api/software/action", {
+          request: { method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "restart", confirmed: true }) },
+        })
+        if (result?.restartRequested !== true) throw new Error()
+        this.restartState = "requested"
+      } catch (error) {
+        this.restartState = ""
+        if (error.status === 401) this.unauthorized()
+        else this.restartError = error.status ? error.message : "Galaxy lost the connection. Check whether the device is restarting before trying again."
+      }
+    },
     closeDialog() { this.dialog = null },
     async confirmDialog() {
       const choice = this.dialog
       if (!choice) return
       this.dialog = null
+      if (choice.action === "restart") return this.restartDevice()
       const result = await this.feed.action(choice.action, choice.branch, choice)
       if (result && choice.action === "select") {
         this.draftTouched = false
@@ -673,13 +719,13 @@ export const SoftwarePage = {
   },
   template: `
     <div class="gx-view gx-stack" :inert="busy" :aria-busy="busy || undefined">
-      <h2>Software &amp; Updates</h2>
+      <header class="gx-settings__header gx-page-header"><div><h2>Software &amp; Updates</h2></div><WikiHelp /></header>
       <GxState v-if="mode !== 'local'">Software updates are unavailable in preview.</GxState>
       <template v-else>
         <section class="gx-card gx-panel gx-stack gx-software-card">
           <dl v-if="data" class="gx-software-summary">
             <div><dt>Branch</dt><dd><a v-if="commitsUrl" class="gx-link" :href="commitsUrl" target="_blank" rel="noopener noreferrer"><i class="bi bi-github" aria-hidden="true"></i> {{ data.installed.branch }}</a><span v-else>{{ shown(data.installed.branch) }}</span></dd></div>
-            <div><dt>Version</dt><dd>{{ shown(data.installed.displayVersion ?? data.installed.version) }}</dd></div>
+            <div><dt>Version</dt><dd>{{ shown(data.installed.displayVersion) }}</dd></div>
             <div><dt>Commit</dt><dd class="gx-actions">
               <a v-if="commitUrl" class="gx-link" :href="commitUrl" target="_blank" rel="noopener noreferrer" title="View commit on GitHub"><i class="bi bi-github" aria-hidden="true"></i> {{ shortCommit(data.installed.commit) }}</a>
               <span v-else>{{ shortCommit(data.installed.commit) }}</span>
@@ -696,7 +742,8 @@ export const SoftwarePage = {
           </div>
           <div v-if="!initialChecking && !updateProgress" class="gx-actions">
             <button type="button" class="gx-btn gx-btn--tonal" :disabled="metadataActionDisabled || !operations?.canCheck" @click="feed.action('check')">Check for updates</button>
-            <button v-if="updateAvailable || branchChanging" type="button" class="gx-btn" :disabled="actionDisabled || !canUpdate" @click="askUpdate">Update</button>
+            <button v-if="operations?.canUpdateAnyway && operations.request.target === draftBranch" type="button" class="gx-btn" :disabled="actionDisabled" @click="feed.action('update-anyway', operations.request.target)">Update anyway</button>
+            <button v-else type="button" class="gx-btn" :disabled="actionDisabled || !canUpdate" @click="askUpdate">{{ branchChanging ? 'Switch to ' + branchLabel(draftBranch) : 'Update' }}</button>
           </div>
           <div v-if="backgroundProgress" class="gx-update-progress" role="status" aria-live="polite">
             <div class="gx-update-progress__heading"><span>Background download · {{ backgroundProgress.label }}</span><span v-if="backgroundProgress.percent !== null">{{ Math.round(backgroundProgress.percent) }}%</span></div>
@@ -704,37 +751,30 @@ export const SoftwarePage = {
               <div class="gx-update-progress__fill" :class="{'gx-update-progress__fill--indeterminate': backgroundProgress.percent === null}" :style="backgroundProgress.percent !== null ? {width: backgroundProgress.percent + '%'} : {}"></div>
             </div><p v-if="backgroundProgress.detail" class="gx-note">{{ backgroundProgress.detail }}</p>
           </div>
-          <p v-if="data?.updater.lastCheckedAt || data?.updater.lastFetchAt" class="gx-note">
+          <p v-if="data?.updater.lastCheckedAt || stagedDownloadAt" class="gx-note">
             <span v-if="data.updater.lastCheckedAt">Checked {{ reported(data.updater.lastCheckedAt) }}</span>
-            <span v-if="data.updater.lastFetchAt"> · Downloaded {{ reported(data.updater.lastFetchAt) }}</span>
+            <span v-if="stagedDownloadAt">{{ data.updater.lastCheckedAt ? ' · ' : '' }}Downloaded {{ reported(stagedDownloadAt) }}</span>
           </p>
           <p v-if="operations?.preparedCommit && operations.preparedCommit !== data?.installed.commit" class="gx-note">
-            <a v-if="repositoryUrl" class="gx-link" :href="repositoryUrl + '/commit/' + operations.preparedCommit" target="_blank" rel="noopener noreferrer" title="View commit on GitHub">{{ shortCommit(operations.preparedCommit) }}</a><span v-else>{{ shortCommit(operations.preparedCommit) }}</span> is ready for install. Click Update when ready.
-            <template v-if="operations.automaticInstalls && operations.nextRestartAt">Auto install will run at {{ reported(operations.nextRestartAt) }} while offroad.</template>
+            <a v-if="repositoryUrl" class="gx-link" :href="repositoryUrl + '/commit/' + operations.preparedCommit" target="_blank" rel="noopener noreferrer" title="View commit on GitHub">{{ shortCommit(operations.preparedCommit) }}</a><span v-else>{{ shortCommit(operations.preparedCommit) }}</span> is saved for offline installation. Select it below to install.
           </p>
           <GalaxySettingRow v-if="operations?.automaticDownloads !== undefined" class="gx-row--borderless"
-            :row="switchRow('Download updates automatically', operations.automaticDownloads, 'Prepare updates while parked; restart when ready.')"
+            :row="switchRow('Automatic updates', operations.automaticDownloads, 'Download and install while parked. Restarts automatically.')"
             :index="0" :busy="busy" :disabled="uncertain || !!error || !operations.canConfigure"
             :save-value="(index, value) => feed.configureAutomaticDownloads(value === 'On')" />
           <p v-if="operations?.automaticDownloads === null" class="gx-note">The download preference could not be read. Choose a setting while parked to repair it.</p>
-          <GalaxySettingRow v-if="operations?.automaticInstalls !== undefined" class="gx-row--borderless"
-            :row="switchRow('Install updates automatically', operations.automaticInstalls, 'Restart on the configured schedule, only while offroad.')"
-            :index="1" :busy="busy" :disabled="uncertain || !!error || !operations.canConfigure"
-            :save-value="(index, value) => configureAutomaticInstalls(value === 'On')" />
-          <p v-if="operations?.automaticInstalls === null" class="gx-note">Install preferences are unreadable. Save the schedule to repair them.</p>
           <details v-if="data" class="gx-software-options" @toggle="loadHistory($event)"><summary>Advanced options</summary><div class="gx-stack">
             <DriveStatePanel offroad-only :lockout="operations?.parked === false" />
             <label class="gx-field-group"><span class="gx-row__label">Branch</span>
               <GalaxySelect show-description v-model="primaryChoice" class="gx-field gx-field--full" aria-label="Version branch" :disabled="metadataActionDisabled || !operations.canCheck" @change="onPrimaryBranchChange">
-                <option value="StarPilot" :data-description="primaryBranchHelpFor('StarPilot')">Stable — StarPilot</option>
-                <option value="Dom" :data-description="primaryBranchHelpFor('Dom')">Development — Dom</option>
+                <option v-for="branch in primaryBranches" :key="branch" :value="branch" :data-description="primaryBranchHelpFor(branch)" :disabled="!branchOptions.some(option => option.name === branch && option.available)">{{ branchLabel(branch) }}</option>
                 <option value="other:">Other branches…</option>
               </GalaxySelect>
             </label>
             <label v-if="primaryChoice === 'other:'" class="gx-field-group"><span class="gx-row__label">Other branches</span>
               <GalaxySelect v-model="draftBranch" class="gx-field gx-field--full" aria-label="Other branches" :disabled="metadataActionDisabled || !operations.canCheck" @change="changeBranch">
                 <option value="" disabled>{{ otherBranches.length ? 'Select another branch' : 'No other branches available' }}</option>
-                <option v-for="branch in otherBranches" :key="branch.name" :value="branch.name">{{ branch.name }}</option>
+                <option v-for="branch in otherBranches" :key="branch.name" :value="branch.name" :disabled="!branch.available">{{ branch.name }}</option>
               </GalaxySelect>
             </label>
             <div class="gx-actions gx-version-actions">
@@ -773,29 +813,17 @@ export const SoftwarePage = {
             <p v-else class="gx-note">{{ operations.history ? 'No versions saved.' : 'Reading history…' }}</p>
             <div v-if="selectedReleaseNotes?.trim()"><h4>Release notes</h4><pre class="gx-release-notes">{{ selectedReleaseNotes }}</pre></div>
             <p v-else-if="selectedVersion" class="gx-note">Release notes are not available for this version.</p>
-            <form v-if="operations?.restartSchedule !== undefined" class="gx-stack" @submit.prevent="saveRestartSchedule">
-              <h4>Automatic restart schedule</h4>
-              <div class="gx-restart-cron">
-                <label v-for="(label, index) in ['Minute (0–59)', 'Hour (0–23)', 'Day (1–31)', 'Month (1–12)', 'Weekday (0–7)']" :key="index" class="gx-field-group">
-                  <span class="gx-row__label">{{ label }}</span>
-                  <input v-model="restartCronFields[index]" class="gx-field gx-field--full" type="text" maxlength="24" spellcheck="false"
-                    :aria-label="label" :disabled="busy || uncertain || !operations.canConfigure" @input="scheduleTouched=true" />
-                </label>
-                <label class="gx-field-group">
-                  <span class="gx-row__label">Timezone</span>
-                  <GalaxySelect v-model="restartTimezone" class="gx-field gx-field--full" aria-label="Schedule timezone"
-                    :disabled="busy || uncertain || !operations.canConfigure" @change="scheduleTouched=true">
-                    <option v-for="zone in restartTimezones" :key="zone" :value="zone">{{ zone }}</option>
-                  </GalaxySelect>
-                </label>
-              </div>
-              <p class="gx-note">Cron: {{ restartCronFields.join(' ') }} · Schedule timezone: {{ restartTimezone }}.<br />Default: daily at local midnight. Uses the selected timezone, including daylight saving time. Use * for every value; ranges, commas and steps are supported. Weekday 0 or 7 is Sunday. Schedule is skipped if onroad.</p>
-              <button type="submit" class="gx-btn gx-btn--tonal" :disabled="busy || uncertain || !operations.canConfigure || !restartScheduleChanged">Save restart schedule</button>
-            </form>
           </div></details>
         </section>
-        <ToggleBackup :unauthorized="unauthorized" />
-        <RouteCleanup :unauthorized="unauthorized" />
+        <section class="gx-card gx-panel gx-stack">
+          <h3>Device actions</h3>
+          <div class="gx-actions">
+            <button type="button" class="gx-btn gx-btn--tonal" :disabled="actionDisabled" @click="askRestart"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> Restart device</button>
+          </div>
+          <GxNotice v-if="restartState === 'requested'" tone="info">Restart requested. Galaxy will reconnect when the device is back online.</GxNotice>
+          <GxNotice v-if="restartError" tone="danger">{{ restartError }}</GxNotice>
+        </section>
+        <SystemMaintenance :unauthorized="unauthorized" />
         <GxDialog v-if="dialog" labelledby="gx-software-status-confirm-title" @close="closeDialog"><h3 id="gx-software-status-confirm-title">{{ dialog.title }}</h3><p>{{ dialog.message }}</p>
           <div class="gx-actions"><button type="button" class="gx-btn gx-btn--tonal" @click="closeDialog">Cancel</button><button type="button" class="gx-btn" @click="confirmDialog">{{ dialog.label }}</button></div>
         </GxDialog>

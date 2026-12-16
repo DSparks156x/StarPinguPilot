@@ -1,3 +1,4 @@
+from opendbc.car import ACCEL_MAX_TAKEOFF
 from opendbc.car import Bus, structs, get_safety_config, uds
 from opendbc.car.toyota.carstate import CarState
 from opendbc.car.toyota.carcontroller import CarController
@@ -9,6 +10,36 @@ from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.safety import ALTERNATIVE_EXPERIENCE
 
 SteerControlType = structs.CarParams.SteerControlType
+
+
+CAMERA_TORQUE_CARS = frozenset((
+  CAR.TOYOTA_ALPHARD_TSS2, CAR.TOYOTA_AVALON_TSS2, CAR.TOYOTA_CAMRY_TSS2, CAR.TOYOTA_COROLLA_TSS2,
+  CAR.TOYOTA_HIGHLANDER_TSS2, CAR.TOYOTA_PRIUS_TSS2, CAR.TOYOTA_RAV4_TSS2, CAR.TOYOTA_MIRAI,
+  CAR.LEXUS_ES_TSS2, CAR.LEXUS_NX_TSS2, CAR.LEXUS_LC_TSS2, CAR.LEXUS_RX_TSS2,
+  CAR.LEXUS_IS_TSS2, CAR.LEXUS_RC_TSS2,
+))
+
+
+def camera_stock_acc_supported(cp) -> bool:
+  required = ToyotaFlags.TSS2 | ToyotaFlags.NO_DSU | ToyotaFlags.RAISED_ACCEL_LIMIT
+  allowed = required | ToyotaFlags.HYBRID | ToyotaFlags.HAS_BSM
+  if (cp is None or cp.brand != "toyota" or cp.carFingerprint not in CAMERA_TORQUE_CARS or
+      cp.notCar or cp.passive or cp.dashcamOnly or cp.secOcRequired or cp.alphaLongitudinalAvailable or not cp.pcmCruise or
+      cp.steerControlType != SteerControlType.torque or len(cp.safetyConfigs) != 1 or
+      cp.flags & required != required or int(cp.flags) & ~int(allowed)):
+    return False
+  config = cp.safetyConfigs[0]
+  expected = EPS_SCALE[cp.carFingerprint]
+  if not cp.openpilotLongitudinalControl:
+    expected |= int(ToyotaSafetyFlags.STOCK_LONGITUDINAL)
+  return config.safetyModel == structs.CarParams.SafetyModel.toyota and config.safetyParam == expected
+
+
+def prepare_camera_stock_acc(cp, requested: bool) -> None:
+  if requested and camera_stock_acc_supported(cp):
+    cp.openpilotLongitudinalControl = False
+    cp.autoResumeSng = False
+    cp.safetyConfigs[0].safetyParam |= int(ToyotaSafetyFlags.STOCK_LONGITUDINAL)
 
 
 def toyota_auto_hold_supported(CP) -> bool:
@@ -46,8 +77,8 @@ class CarInterface(CarInterfaceBase):
   DRIVABLE_GEARS = (structs.CarState.GearShifter.sport, structs.CarState.GearShifter.brake)
 
   @staticmethod
-  def get_pid_accel_limits(CP, current_speed, cruise_speed):
-    return CarControllerParams(CP).ACCEL_MIN, CarControllerParams(CP).ACCEL_MAX
+  def get_pid_accel_limits(CP, current_speed, cruise_speed, *, faster_takeoffs=False):
+    return CarControllerParams(CP).ACCEL_MIN, ACCEL_MAX_TAKEOFF if faster_takeoffs else CarControllerParams(CP).ACCEL_MAX
 
   @staticmethod
   def _get_params(ret: structs.CarParams, candidate, fingerprint, car_fw, alpha_long, is_release, docs) -> structs.CarParams:
@@ -145,7 +176,7 @@ class CarInterface(CarInterfaceBase):
         ret.flags |= int(ToyotaFlags.FILTER_BUTTONS)
       ret.safetyConfigs[0].safetyParam |= int(ToyotaSafetyFlags.LONG_FILTER)
 
-    # since we don't yet parse radar on TSS2 radar-based ACC cars, gate longitudinal behind alpha toggle
+    # TSS2 radar-based ACC cars require disabling the radar (or a CAN filter) for openpilot longitudinal
     if ret.flags & ToyotaFlags.RADAR_ACC or radar_filter:
       ret.alphaLongitudinalAvailable = True
 
@@ -241,7 +272,8 @@ class CarInterface(CarInterfaceBase):
 
     # min speed to enable ACC. if car can do stop and go, then set enabling speed
     # to a negative value, so it won't matter.
-    ret.minEnableSpeed = -1. if stop_and_go else MIN_ACC_SPEED
+    highlander_sdsu = candidate == CAR.TOYOTA_HIGHLANDER and (rav4h_sdsu or legacy_advert)
+    ret.minEnableSpeed = -1. if stop_and_go or highlander_sdsu else MIN_ACC_SPEED
 
     if ret.flags & ToyotaFlags.TSS2 or ret.flags & ToyotaFlags.LONG_FILTER and not (rav4h_sdsu or eps8_filter or legacy_filter):
       ret.flags |= ToyotaFlags.RAISED_ACCEL_LIMIT.value
@@ -273,6 +305,8 @@ class CarInterface(CarInterfaceBase):
       stock_aol.apply(ret)
     from opendbc.car.toyota.dom_defaults import apply_defaults
     apply_defaults(ret)
+    from opendbc.car.toyota.ars510_preferences import configure_radar
+    configure_radar(ret)
     return ret
 
   @staticmethod

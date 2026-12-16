@@ -21,8 +21,8 @@ import zipfile
 from collections.abc import Callable
 from pathlib import Path
 
-from openpilot.starpilot.system.starport import identity as identity_store
-from openpilot.starpilot.system.starport import system_snapshot
+from openpilot.starpilot.system.starport import bluetooth_state, identity as identity_store, reachability
+from openpilot.starpilot.system.starport import system_slice, system_snapshot
 from openpilot.starpilot.system.starport.session import describe_video_config
 
 SESSION_GLOB = "session-*.jsonl"
@@ -31,7 +31,7 @@ MAX_LOG_BYTES = 8 << 20
 MAX_BUNDLE_BYTES = 64 << 20
 MAX_SESSION_LOGS = 20
 MAX_EVENTS = 200_000         # a day of 30 s stats is ~3000 lines; this only stops a runaway file
-EXTRA_LOGS = ("render_profile.txt", "render_profile.1.txt", "car_ui.log")
+EXTRA_LOGS = ("render_profile.txt", "render_profile.1.txt", "car_ui.log", "adapter_syslog.txt")
 EXTRA_LOG_BYTES = 1 << 20    # the tail of each extra log kept in a bundle
 
 # Connection stages in the order a session passes them, for "how far did it get".
@@ -52,18 +52,25 @@ def read_log(path: Path, limit: int, *, tail: bool = False) -> bytes:
     fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
   finally:
     os.close(directory)
-  with os.fdopen(fd, "rb") as handle:
-    info = os.fstat(handle.fileno())
-    if not stat.S_ISREG(info.st_mode):
-      raise OSError("Not a regular Android Auto log")
-    if tail:
-      handle.seek(max(0, info.st_size - limit))
-    elif info.st_size > limit:
-      raise OSError("Android Auto log exceeds the size limit")
-    data = handle.read(limit + 1)
-    if len(data) > limit:
-      raise OSError("Android Auto log exceeds the size limit")
-    return data
+  try:
+    with os.fdopen(fd, "rb", closefd=False) as handle:
+      info = os.fstat(handle.fileno())
+      if not stat.S_ISREG(info.st_mode):
+        raise OSError("Not a regular Android Auto log")
+      if tail:
+        handle.seek(max(0, info.st_size - limit))
+      elif info.st_size > limit:
+        raise OSError("Android Auto log exceeds the size limit")
+      expected = min(info.st_size, limit)
+      data = handle.read(expected + 1)
+      if expected < len(data) <= limit:
+        # A session may still be growing. Keep the same hard bound on its tail.
+        data += handle.read(limit + 1 - len(data))
+      if len(data) > limit:
+        raise OSError("Android Auto log exceeds the size limit")
+      return data
+  finally:
+    os.close(fd)
 
 
 def events_from_bytes(data: bytes) -> list[dict]:
@@ -115,27 +122,68 @@ def _video_offer(channels: list | None) -> list[str]:
   return offered
 
 
+def _note_wifi(wifi: dict, record: dict) -> None:
+  """Signal at join and the weakest signal seen while streaming."""
+  signal = record.get("signal") if record["event"] == "wifi_joined" else record.get("wifi_signal")
+  if not isinstance(signal, (int, float)) or isinstance(signal, bool):
+    return
+  if record["event"] == "wifi_joined":
+    wifi["signal_at_join"] = signal
+  wifi["signal_min"] = min(signal, wifi.get("signal_min", signal))
+
+
 def summarize(events: list[dict]) -> dict:
   """Everything a compatibility report needs from one session log, as plain JSON-able values."""
   report: dict = {"started": events[0].get("t", "") if events else "", "events": len(events), "transport": "",
                   "trigger": "", "car": {}, "stages": [], "furthest_stage": "", "outcome": "no session",
-                  "errors": [], "ended": [], "wifi": {}, "tls": {}, "video": {}, "usb": {}, "bluetooth": {},
-                  "focus": {"granted": 0, "lost": 0}, "ignored": [], "stats": {}, "health": {}}
+                  "errors": [], "ended": [], "wifi": {}, "tls": {}, "certificate": {}, "video": {}, "usb": {}, "bluetooth": {},
+                  "focus": {"granted": 0, "lost": 0}, "ignored": [], "stats": {}, "health": {},
+                  "ladder": {}, "hangups": 0, "restarts": []}
   ignored: dict[tuple, dict] = {}
   projected = False  # the car acknowledged a frame; focus or the "streaming" stage alone do not show that
   failed_after = None
   car_off = False
+  frames = 0  # handshake messages since the attempt began, for logs written before attempt_failed carried hung_up
+  unfocused_at = None
   for record in events:
     name = record["event"]
+    _note_wifi(report["wifi"], record)
+    if name == "video_focus":
+      unfocused_at = None if record.get("focused") else record.get("mono_s")
+    elif name == "attempt_start":
+      unfocused_at = None
+    elif name == "attempt_failed" and record.get("stage") == "streaming" and unfocused_at is not None:
+      if isinstance(record.get("mono_s"), (int, float)):
+        report["wifi"]["dropped_on_car_screen_after_s"] = round(record["mono_s"] - unfocused_at, 1)
     if name == "session_start":
       report["transport"] = {"usb": "wired", "headunitpad": "headunitpad", "openheadunit": "openheadunit"}.get(record.get("receiver"), "wireless")
       report["trigger"] = record.get("trigger", "")
+      if isinstance(record.get("identity"), dict):
+        report["certificate"] = {key: value for key, value in record["identity"].items()
+                                 if key in ("installed", "sha256", "expires", "days_left", "app_version", "imported")}
       if record.get("receiver") and record.get("receiver") != "usb":
         report["car"].setdefault("bluetooth_name", record["receiver"])
     elif name == "stage":
       state = record.get("state", "")
       if state and (not report["stages"] or report["stages"][-1] != state):
         report["stages"].append(state)
+    elif name == "attempt_start":
+      frames = 0
+    elif name == "bootstrap_rx":
+      frames += 1
+    elif name in ("ladder_strategy", "ladder_failed", "ladder_worked") and record.get("rung"):
+      rung = report["ladder"].setdefault(record["rung"], {"tries": 0, "failed": 0, "why": ""})
+      if name == "ladder_strategy":
+        rung["tries"] += 1
+      elif name == "ladder_failed":
+        rung["failed"] += 1
+        rung["why"] = record.get("why") or record.get("reason", "")
+      else:
+        rung["why"] = "worked"
+    elif name == "dongle_restart_requested":
+      report["restarts"].append({"t": record.get("t", ""), "hangups": record.get("hangups"), "how": ""})
+    elif name == "dongle_restart_done" and report["restarts"]:
+      report["restarts"][-1]["how"] = record.get("how", "")
     elif name == "bootstrap_version" and isinstance(record.get("head_unit"), dict):
       report["car"].update({key: value for key, value in record["head_unit"].items() if isinstance(value, str) and value})
       report["wifi"]["version"] = f"{record.get('major')}.{record.get('minor')}"
@@ -160,8 +208,12 @@ def summarize(events: list[dict]) -> dict:
       report["tls"]["protocol"] = f"{record.get('major')}.{record.get('minor')} (replied {record.get('reply')})"
     elif name == "tls_established":
       report["tls"].update(version=record.get("version", ""), cipher=record.get("cipher", ""))
+      if record.get("style"):
+        report["tls"]["certificate_style"] = record["style"]
     elif name == "tls_failed":
       report["tls"]["failed"] = record.get("reason") or record.get("error", "")
+      if record.get("style"):
+        report["tls"]["certificate_style"] = record["style"]
     elif name == "head_unit_verified":
       report["tls"]["head_unit"] = record.get("subject", "")
     elif name == "authentication_rejected":
@@ -195,6 +247,10 @@ def summarize(events: list[dict]) -> dict:
     elif name == "rfcomm_channel":
       report["bluetooth"]["rfcomm_channel"] = record.get("channel")
     elif name == "attempt_failed":
+      hung_up = record.get("hung_up")
+      if hung_up is None:
+        hung_up = reachability.hung_up_early(record.get("stage", ""), record.get("kind", ""), record.get("error", ""), frames)
+      report["hangups"] += bool(hung_up)
       error = {"stage": record.get("stage", ""), "error": record.get("error", "")}
       if record.get("where"):
         error["where"] = record["where"][-1]  # the innermost frame: which call actually raised
@@ -231,6 +287,22 @@ def summarize(events: list[dict]) -> dict:
   return report
 
 
+def stage_line(stages: list[str]) -> str:
+  """Stages in order, one lap per attempt, with identical laps in a row shown once with a count."""
+  laps: list[list[str]] = []
+  for stage in stages:
+    if not laps or stage == "connecting_bluetooth":
+      laps.append([])
+    laps[-1].append(stage)
+  parts: list[tuple[list[str], int]] = []
+  for lap in laps:
+    if parts and parts[-1][0] == lap:
+      parts[-1] = (lap, parts[-1][1] + 1)
+    else:
+      parts.append((lap, 1))
+  return " | ".join(" > ".join(lap) + (f" (x{count})" if count > 1 else "") for lap, count in parts)
+
+
 def render_text(report: dict, name: str = "") -> str:
   """The report as plain text, to paste into an issue or a message."""
   lines = [f"StarPilot Android Auto compatibility report{f' ({name})' if name else ''}",
@@ -239,14 +311,21 @@ def render_text(report: dict, name: str = "") -> str:
   car = report["car"]
   if car:
     lines.append("Car: " + ", ".join(f"{key.replace('_', ' ')}: {value}" for key, value in car.items()))
-  lines.append("Stages: " + (" > ".join(report["stages"]) or "none"))
+  lines.append("Stages: " + (stage_line(report["stages"]) or "none"))
+  for rung, entry in (report.get("ladder") or {}).items():
+    lines.append(f"Handshake {rung}: {entry['tries']} tries, {entry['failed']} counted failures" +
+                 (f" (last: {entry['why']})" if entry.get("why") else ""))
+  if report.get("hangups"):
+    lines.append(f"Hung up before any handshake message: {report['hangups']} attempts")
+  for restart in report.get("restarts") or []:
+    lines.append(f"Asked to restart the dongle at {restart['t'] or '?'} after {restart['hangups']} hang-ups: {restart['how'] or 'still waiting'}")
   for error in report["errors"][-5:]:
     lines.append(f"Error ({error['stage']}{', after car shutdown' if error.get('after_car_shutdown') else ''}): {error['error']}" +
                  (f"  [at {error['where']}]" if error.get("where") else ""))
   for reason in report["ended"][-3:]:
     lines.append(f"Ended by car: {reason}")
   for title, section in (("Wi-Fi", report["wifi"]), ("Bluetooth", report["bluetooth"]), ("TLS", report["tls"]),
-                         ("USB", report["usb"]), ("Video", report["video"])):
+                         ("Certificate", report.get("certificate") or {}), ("USB", report["usb"]), ("Video", report["video"])):
     if section:
       lines.append(f"{title}: " + "; ".join(f"{key.replace('_', ' ')}: {value}" for key, value in section.items()))
   lines.append(f"Focus: granted {report['focus']['granted']}, lost {report['focus']['lost']}")
@@ -281,6 +360,20 @@ def _tail(path: Path, limit: int) -> bytes | None:
     return read_log(path, limit, tail=True)
   except OSError:
     return None
+
+
+def shareable_setup_state(path: Path, chosen: str = "") -> dict | None:
+  """The handshake ladder's saved state with car addresses replaced by whether each is the chosen car."""
+  try:
+    data = json.loads(read_log(path, MAX_LOG_BYTES))
+  except (OSError, ValueError, UnicodeError):
+    return None
+  cars = data.get("cars") if isinstance(data, dict) else None
+  if not isinstance(cars, dict):
+    return None
+  return {"version": data.get("version"),
+          "cars": [{"chosen": bool(chosen) and str(address).upper() == chosen.upper(), **entry}
+                   for address, entry in cars.items() if isinstance(entry, dict)]}
 
 
 def shareable_config(config: dict) -> dict:
@@ -321,8 +414,25 @@ def _diagnosis_report(logs: list[Path]) -> bytes:
     return b""
 
 
+def _captures(path: Path) -> list[tuple[str, bytes]]:
+  """The device logs saved beside a session log (the whole session and any stall), without network or device names."""
+  found = []
+  for tag in ("", ".stall"):
+    side = system_slice.sidecar_path(path, tag)
+    try:
+      capture = json.loads(read_log(side, MAX_LOG_BYTES))
+      for source in capture["sources"].values():
+        if "lines" in source:
+          source["lines"] = [system_slice.scrub_line(line) for line in source["lines"]]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+      continue
+    found.append((side.name, json.dumps(capture, indent=1).encode()))
+  return found
+
+
 def bundle(log_dir: Path | None = None, config_path: Path | None = None, *,
-           snapshot: Callable[[float], dict[str, bytes]] | None = system_snapshot.collect) -> bytes:
+           snapshot: Callable[[float], dict[str, bytes]] | None = system_snapshot.collect,
+           bluetooth: Callable[[dict], dict] | None = bluetooth_state.collect) -> bytes:
   """A zip for a bug report: every session log with its report, the settings, the renderer logs and a snapshot of the
   device (system journals, kernel log, build, load) under system/; never the identity or a full hardware address."""
   directory = log_dir or identity_store.LOG_DIR
@@ -348,12 +458,20 @@ def bundle(log_dir: Path | None = None, config_path: Path | None = None, *,
       summaries.append(render_text(report, path.name))
       add(f"logs/{path.name}", data)
       add(f"reports/{path.stem}.json", json.dumps(report, indent=2, default=str).encode())
+      for name, capture in _captures(path):
+        add(f"logs/{name}", capture)
     add("REPORT.txt", ("\n".join(summaries) or "No Android Auto sessions have been logged yet.\n").encode())
     report = _diagnosis_report(logs)
     if report:
       add("report.json", report)
     config = identity_store.load_config(config_path)
     add("config.json", json.dumps(shareable_config(config), indent=2, default=str).encode())
+    setup_state = shareable_setup_state((config_path or identity_store.CONFIG_PATH).with_name("setup_state.json"),
+                                        config.get("receiver_address", ""))
+    if setup_state is not None:
+      add("setup_state.json", json.dumps(setup_state, indent=2, default=str).encode())
+    if bluetooth is not None:
+      add("bluetooth.json", json.dumps(bluetooth(config), indent=1, default=str).encode())
     for name in EXTRA_LOGS:
       data = _tail(directory / name, EXTRA_LOG_BYTES)
       if data is not None:

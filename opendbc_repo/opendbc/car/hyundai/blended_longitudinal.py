@@ -5,6 +5,9 @@ Shared Ioniq and generic Hyundai initialization are intentionally independent.
 """
 from dataclasses import dataclass
 from enum import Enum
+from functools import lru_cache
+
+from capnp.lib.capnp import _DynamicStructBuilder, _DynamicStructReader
 
 from opendbc.car.hyundai.values import CAR, is_blended, HyundaiFlags, HyundaiSafetyFlags
 
@@ -41,11 +44,7 @@ class TakeoverResult:
 
 
 def alpha_eligible(cp):
-  # Pinned original: classic non-legacy/non-unsupported eligibility plus the
-  # dedicated HDAII allowlist, whose only member is this exact platform.
-  return (is_blended(cp) and
-          not cp.flags & (HyundaiFlags.CANFD | HyundaiFlags.LEGACY | HyundaiFlags.UNSUPPORTED_LONGITUDINAL | HyundaiFlags.NON_SCC) and
-          not (cp.flags & HyundaiFlags.USE_FCA and not cp.flags & HyundaiFlags.CANFD_LKA_STEER_MSG))
+  return is_blended(cp) and not cp.flags & (HyundaiFlags.CANFD | HyundaiFlags.LEGACY | HyundaiFlags.UNSUPPORTED_LONGITUDINAL | HyundaiFlags.NON_SCC)
 
 
 def candidate_from_stock(cp, *, alpha_requested, native_qualified=False):
@@ -194,15 +193,15 @@ class BlendedLongitudinalController:
     return messages
 
 
-def mixed_startup_qualified(cp, *, is_release=False, allow_marked=False):
+def _mixed_startup_qualified_uncached(cp, *, is_release=False, allow_marked=False):
   """Exact prepared mixed owner; stock topology remains immutable."""
   from opendbc.car import structs
   from opendbc.car.hyundai.hyundaicanfd import CanBus
   declared = int(CAR.HYUNDAI_PALISADE_2023.config.flags)
   hda2 = bool(cp.flags & HyundaiFlags.CANFD_LKA_STEER_MSG)
-  dynamic = int(HyundaiFlags.HAS_LDA_BUTTON | HyundaiFlags.SEND_LFA)
+  dynamic = int(HyundaiFlags.HAS_LDA_BUTTON | HyundaiFlags.SEND_LFA | HyundaiFlags.USE_FCA)
   if hda2:
-    dynamic |= int(HyundaiFlags.CANFD_LKA_STEER_MSG | HyundaiFlags.USE_FCA)
+    dynamic |= int(HyundaiFlags.CANFD_LKA_STEER_MSG)
   if (is_release or int(cp.flags) & ~dynamic != declared or not alpha_eligible(cp) or cp.passive or cp.dashcamOnly or cp.notCar or
       cp.brand != 'hyundai' or cp.steerControlType != structs.CarParams.SteerControlType.torque or
       cp.alternativeExperience not in ((0, 32) if allow_marked else (0,)) or
@@ -538,3 +537,23 @@ def startup_owner(cp, callbacks, *, requested):
   candidate = candidate_from_stock(cp, alpha_requested=requested,
                                    native_qualified=cp.alphaLongitudinalAvailable and mixed_startup_qualified(cp))
   return None if candidate is None else BlendedStartup(cp, candidate, callbacks)
+
+
+@lru_cache(maxsize=32)
+def _mixed_startup_for_bytes(key, is_release, allow_marked):
+  from opendbc.car import structs
+  with structs.CarParams.from_bytes(key) as cp:
+    return _mixed_startup_qualified_uncached(cp, is_release=is_release, allow_marked=allow_marked)
+
+
+def mixed_startup_qualified(cp, *, is_release=False, allow_marked=False):
+  from opendbc.car import structs
+  if type(cp) in (_DynamicStructBuilder, _DynamicStructReader) and cp.schema == structs.CarParams.schema:
+    try:
+      snapshot = cp.copy() if type(cp) is _DynamicStructBuilder else cp.as_builder()
+      key = snapshot.to_bytes()
+      if len(key) <= 65536:
+        return _mixed_startup_for_bytes(key, is_release, allow_marked)
+    except Exception:
+      pass
+  return _mixed_startup_qualified_uncached(cp, is_release=is_release, allow_marked=allow_marked)

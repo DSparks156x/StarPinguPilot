@@ -22,7 +22,7 @@ class SelectionMode(StrEnum):
 @dataclass(frozen=True)
 class SelectionPolicy:
   mode: SelectionMode
-  slots: tuple[Source | None, Source | None]
+  slots: tuple[Source | None, ...]
   online_fallback: bool
 
 
@@ -59,13 +59,14 @@ def select_limit(observations: Mapping[Source, Observation], policy: SelectionPo
 
   unavailable = []
   below_minimum = []
-  eligible = []
+  eligible: dict[Source, float] = {}
 
   def consider(source):
     observation = observations[source]
-    if observation.kind == ObservationKind.VALID:
-      if observation.candidate.speed_mps >= MINIMUM_LIMIT_MPS:
-        eligible.append(source)
+    candidate = observation.candidate
+    if observation.kind == ObservationKind.VALID and candidate is not None:
+      if candidate.speed_mps >= MINIMUM_LIMIT_MPS:
+        eligible[source] = candidate.speed_mps
         return
       below_minimum.append(source)
       unavailable.append((source, ObservationKind.ABSENT))
@@ -77,16 +78,16 @@ def select_limit(observations: Mapping[Source, Observation], policy: SelectionPo
 
   if eligible:
     if policy.mode == SelectionMode.ORDERED:
-      selected = eligible[0]
+      selected = next(iter(eligible))
     else:
       # Stable source ordering makes equal-limit ties independent of input map order.
       choose = max if policy.mode == SelectionMode.HIGHEST else min
-      selected = choose(eligible, key=lambda source: observations[source].candidate.speed_mps)
+      selected = choose(eligible, key=eligible.__getitem__)
     reason = "primary"
   elif policy.online_fallback:
     considered += (Source.ONLINE,)
     consider(Source.ONLINE)
-    selected = eligible[0] if eligible else None
+    selected = next(iter(eligible)) if eligible else None
     reason = "online_fallback" if selected is not None else "no_candidate"
   else:
     selected = None
@@ -109,13 +110,14 @@ def _input_errors(observations, policy):
     return ["policy must be SelectionPolicy"]
   if not isinstance(policy.mode, SelectionMode):
     errors.append("selection mode must be explicit")
-  if (not isinstance(policy.slots, tuple) or len(policy.slots) != 2 or
+  if (not isinstance(policy.slots, tuple) or len(policy.slots) not in (2, 3) or
       any(source is not None and (not isinstance(source, Source) or source == Source.ONLINE) for source in policy.slots)):
-    errors.append("two primary source slots are required; online is fallback only")
+    errors.append("two or three source slots are required; online is fallback only")
   if type(policy.online_fallback) is not bool:
     errors.append("online fallback must be Boolean")
   if not isinstance(observations, Mapping):
     return errors + ["observations must be a source mapping"]
+  # Source is a StrEnum, so raw string keys satisfy the set comparison: keep the explicit type check.
   if len(observations) != len(Source) or any(not isinstance(source, Source) for source in observations) or set(observations) != set(Source):
     return errors + ["every source requires an explicit observation"]
   for source, observation in observations.items():

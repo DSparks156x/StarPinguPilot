@@ -2,6 +2,7 @@
 
 from unittest.mock import Mock
 from openpilot.cereal.messaging import PubMaster
+from openpilot.starpilot.lateral.controller_selection import default_selection
 from openpilot.starpilot.longitudinal.extension import LongitudinalContext
 from openpilot.starpilot.longitudinal.tests.extension_helpers import extension_state
 import os
@@ -159,7 +160,7 @@ class TestEuvLongitudinal(unittest.TestCase):
 
       with patch('openpilot.selfdrive.controls.controlsd.Params'), \
            patch('openpilot.selfdrive.controls.controlsd.messaging.log_from_bytes', return_value=cp), \
-           patch('openpilot.selfdrive.controls.controlsd.read_selection', return_value=NS(policy=None)), \
+           patch('openpilot.selfdrive.controls.controlsd.read_selection', return_value=NS(policy=None, mode=default_selection(cp).mode)), \
            patch('openpilot.selfdrive.controls.controlsd.learning_allowed', return_value=False), \
            patch('openpilot.selfdrive.controls.controlsd.feature_enabled', return_value=False), \
            patch('openpilot.starpilot.longitudinal.inputs.toyota_development_enabled', return_value=False), \
@@ -220,7 +221,7 @@ class TestEuvLongitudinal(unittest.TestCase):
                 if alpha and not frame % 4:
                   wire_accel = struct.unpack('f', struct.pack('f', expected))[0]
                   raw, friction = original_demand(controls.CP, bool(cc.longActive), float(car.vEgo), wire_accel,
-                                                 published_old_state, False, 0.)
+                                                 published_old_state, False, 0., standstill=car.standstill)
                   wanted = original_frames(raw, friction, (frame // 4) % 4, enabled,
                                            bool(cc.longActive) and speed == 0. and published_old_state == 'stopping')
                 self.assertEqual(actual, wanted, (alpha, alignment, scenario, phase, tick))

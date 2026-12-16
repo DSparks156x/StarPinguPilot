@@ -370,7 +370,7 @@ def run_case(stock, scenario='nominal', *, aol=True, candidate=CAR.TOYOTA_RAV4H,
       )
     try:
       duration = {
-        'hold': 501, 'nominal': 251, 'physical': 601, 'faults': 801, 'bad_dlc': 801,
+        'gas_steering': 401, 'hold': 501, 'nominal': 251, 'physical': 601, 'faults': 801, 'bad_dlc': 801,
         'off': 401, 'cold_low': 251, 'hybrid_stop': 251, 'main_lease': 501, 'identity_refusal': 501,
       }[scenario]
       for tick in range(1, duration):
@@ -507,6 +507,7 @@ def run_case(stock, scenario='nominal', *, aol=True, candidate=CAR.TOYOTA_RAV4H,
           native_tx_accepted += int(accepted_tx)
           native_tx_rejected += int(not accepted_tx)
           if accepted_tx != expected_tx:
+            assert outgoing is not None
             refusal = {'tick': tick, 'candidate': str(candidate), 'scenario': scenario, 'address': f.address,
                        'data': bytes(f.dat).hex(), 'bus': f.src, 'outgoingValid': bool(outgoing.valid),
                        'CP': host.CP.to_dict(), 'CS': cs.to_dict(), 'CC': cc.to_dict(), 'beforeNativeTX': before_tx,
@@ -557,6 +558,8 @@ def run_case(stock, scenario='nominal', *, aol=True, candidate=CAR.TOYOTA_RAV4H,
           }
         )
         nominal = tick >= 220 and (
+          scenario == 'gas_steering' and (tick < 301 or tick >= 360)
+          or
           scenario in ('nominal', 'cold_low', 'hybrid_stop') or scenario == 'hold' and tick < 250
           or scenario == 'identity_refusal' and tick < 250
           or scenario == 'main_lease' and (tick < 250 or tick >= 480)

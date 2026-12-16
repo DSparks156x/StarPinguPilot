@@ -2,7 +2,7 @@ import unittest
 
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.can import CANPacker
-from opendbc.car.toyota.interface import CarInterface
+from opendbc.car.toyota.interface import CarInterface, prepare_camera_stock_acc
 from opendbc.car.toyota.values import CAR, DBC, ToyotaFlags
 from openpilot.starpilot.aol.intent import AolSettings
 from openpilot.starpilot.aol.vehicle import policy_for
@@ -81,9 +81,21 @@ class TestHighlanderAol(unittest.TestCase):
           preferences.finalize(cp)
           self.assertEqual(cp.alternativeExperience, 160 if hold else 32)
           self.assertTrue(qualified(cp, marked_only=True))
-          cp.safetyConfigs[0].safetyParam = 585
-          cp.openpilotLongitudinalControl = False
-          self.assertFalse(qualified(cp))
+          self._assert_camera_stock_handoff(cp, hold)
+
+  def _assert_camera_stock_handoff(self, cp, hold):
+    stock = cp.as_reader().as_builder()
+    if hold:
+      stock.safetyConfigs[0].safetyParam = 585
+      stock.openpilotLongitudinalControl = False
+      self.assertFalse(qualified(stock))
+    else:
+      prepare_camera_stock_acc(stock, requested=True)
+      self.assertEqual(stock.safetyConfigs[0].safetyParam, 585)
+      self.assertFalse(stock.openpilotLongitudinalControl)
+      self.assertTrue(qualified(stock, marked_only=True))
+      stock.pcmCruise = False
+      self.assertFalse(qualified(stock))
 
   def test_prius_filter_exact_profile_and_startup_transport(self):
     from opendbc.car.toyota.prius_longitudinal import prepare_stock
@@ -121,6 +133,16 @@ class TestHighlanderAol(unittest.TestCase):
       for disabled, late in ((False, False), (True, False), (False, True)):
         self._assert_card_full_axis_transport(car, True, prepared_cp=cp,
                                              filter_disabled=disabled, late_disable=late)
+
+  def test_continental_radar_metadata_keeps_exact_stock_owner(self):
+    for car in (CAR.TOYOTA_CHR_TSS2, CAR.TOYOTA_RAV4_TSS2_2022):
+      for alpha in (False, True):
+        with self.subTest(car=car, alpha=alpha):
+          cp = CarInterface.get_params(car, gen_empty_fingerprint(), [], alpha, False, False)
+          cp.flags |= int(ToyotaFlags.ARS510_RADAR)  # the ACC target receiver also runs under the radar disable
+          self.assertTrue(qualified(cp))
+          cp.alternativeExperience = 32
+          self.assertTrue(qualified(cp, marked_only=True))
 
   def test_radar_torque_factory_stock_and_alpha_transport(self):
     from opendbc.car.toyota.carcontroller import CarController
@@ -177,7 +199,8 @@ class TestHighlanderAol(unittest.TestCase):
             self.assertTrue(policy.full_axis_runtime_required)
             cp.alternativeExperience |= policy.alternative_experience_addition
             preferences.finalize(cp)
-            expected = 288 if hold and (car == CAR.TOYOTA_CAMRY_TSS2 or hybrid and car == CAR.TOYOTA_RAV4_TSS2) else 160 if hold else 32
+            aeb_hold = car == CAR.TOYOTA_CAMRY_TSS2 or (hybrid and car in (CAR.TOYOTA_RAV4_TSS2, CAR.TOYOTA_COROLLA_TSS2))
+            expected = 288 if hold and aeb_hold else 160 if hold else 32
             self.assertEqual(cp.alternativeExperience, expected)
             self.assertTrue(qualified(cp, marked_only=True))
             for experience in (33, 416, 288 if expected != 288 else 160):
@@ -188,10 +211,7 @@ class TestHighlanderAol(unittest.TestCase):
               bad = cp.as_reader().as_builder()
               bad.flags |= int(flag)
               self.assertFalse(qualified(bad, marked_only=True))
-            bad = cp.as_reader().as_builder()
-            bad.safetyConfigs[0].safetyParam = 585
-            bad.openpilotLongitudinalControl = False
-            self.assertFalse(qualified(bad))
+            self._assert_camera_stock_handoff(cp, hold)
     # The separately paired DSU port supports legacy IS with stock LONG.
     cp = CarInterface.get_params(CAR.LEXUS_IS, gen_empty_fingerprint(), [], True, False, False)
     self.assertTrue(qualified(cp))
@@ -295,7 +315,7 @@ class TestHighlanderAol(unittest.TestCase):
           with patch('openpilot.selfdrive.car.card.messaging.recv_one_retry', return_value=SimpleNamespace(can=[1])), \
                patch('openpilot.selfdrive.car.card.get_car', side_effect=discover):
             selected = Car()
-          aeb_hold = car == CAR.TOYOTA_CAMRY_TSS2 or hybrid and car == CAR.TOYOTA_RAV4_TSS2
+          aeb_hold = car == CAR.TOYOTA_CAMRY_TSS2 or (hybrid and car in (CAR.TOYOTA_RAV4_TSS2, CAR.TOYOTA_COROLLA_TSS2))
           self.assertEqual(selected.CP.alternativeExperience, 288 if hold and aeb_hold else 160 if hold else 32)
           self.assertEqual(bool(selected.CP.flags & ToyotaFlags.AUTO_BRAKE_HOLD), hold)
           self.assertTrue(qualified(selected.CP, marked_only=True))
@@ -312,6 +332,8 @@ class TestHighlanderAol(unittest.TestCase):
           self.assertTrue(sd.aol_replay)
           state = structs.CarState(canValid=True, gearShifter=structs.CarState.GearShifter.drive)
           state.cruiseState.available = True
+          assert selected.aol_card_intent is not None
           selected.aol_card_intent.update(state.as_reader())
+          assert selected.aol_card_intent is not None
           self.assertEqual(selected.aol_card_intent.allowed_latch, enabled)
           del controls, sd, selected

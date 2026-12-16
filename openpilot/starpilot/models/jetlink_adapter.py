@@ -9,8 +9,8 @@ import functools
 import os
 import time
 
-API = 3  # the jetlink.openpilot API this adapter is written to
-UNSUPPORTED = "Jetlink requires a comma 3X or comma 4"
+API = 4  # the jetlink.openpilot API this adapter is written to
+UNSUPPORTED = "Jetlink requires a comma 3, comma 3X or comma 4"
 # AOL steers on its own axes, and a paused AOL is still armed: only its intent says so
 AOL_SERVICES = ("aolIntentWire", "aolAxisState")
 AOL_AXES = ("desiredLateral", "desiredLongitudinal", "lateralActive", "longitudinalActive")
@@ -25,7 +25,7 @@ def supported_device(device_type=None) -> bool:
   if device_type is None:
     from openpilot.common.hardware import HARDWARE
     device_type = HARDWARE.get_device_type()
-  return device_type in ("tizi", "mici")
+  return device_type in ("tici", "tizi", "mici")
 
 
 def aol_in_control(intent, alive, axes, waiting=False) -> bool:
@@ -52,10 +52,11 @@ def _adapter_class():
   from jetlink.openpilot.stock import Stock
 
   class StarPilotAdapter(Stock):
-    # Active Big's choice for Jetlink, by the ONNX's hash (jetlink_settings), and no catalog: jetlink writes a
-    # newer choice made in its app into it, and with none runs the app's choice or its default model
+    # Active Big's choice for Jetlink, by the ONNX's hash (jetlink_settings), and no catalog: Jetlink's model index
+    # sizes it, jetlink writes a newer choice made in its app into it, and with none runs the app's choice or its
+    # default model
     KEYS = Keys(link="JetlinkMode", offroad="IsOffroad", progress="JetlinkProgress", spec="JetlinkSpec",
-                pointers="JetlinkPointers", big_model="JetlinkModel", charge_phone="JetlinkChargePhone")
+                big_model="JetlinkModel", charge_phone="JetlinkChargePhone")
     IN_CONTROL_SERVICES = ("carControl", "selfdriveState")
     _aol = None
     _aol_since = 0.
@@ -98,16 +99,19 @@ def _adapter_class():
       return warp
 
     def small_reset(self, small):
-      # CatalogModelState's history zeroed in place: GPU queues, numpy inputs (prev_feat, packed inputs) and
-      # the desire edge. Never _reset_state(), which makes tensors the run JIT was not captured with
+      # Clear history in place so the captured model keeps the same GPU buffers.
+      from openpilot.starpilot.models.chronos import ChronosModelState
       from openpilot.starpilot.models.runner import CatalogModelState
       if not isinstance(small, CatalogModelState):
         return None
       from tinygrad import Device
       import numpy as np
 
-      queues = [q for name, q in small.input_queues.items() if q.device != "NPY" and name not in FRAME_INPUTS]
-      buffers = [q.uop.base.buffer for q in queues]
+      chronos = isinstance(small, ChronosModelState)
+      if chronos:
+        buffers = [tensor._buffer() for tensor in small.state.values()]
+      else:
+        buffers = [q.uop.base.buffer for name, q in small.input_queues.items() if q.device != "NPY" and name not in FRAME_INPUTS]
       views = []
       for buffer in buffers:
         if not buffer.is_allocated() or not hasattr(buffer.get_storage().host, "mv"):
@@ -116,7 +120,7 @@ def _adapter_class():
         if view.readonly or view.nbytes != buffer.nbytes:
           raise ValueError("Small model history mapping is not writable or complete")
         views.append(np.frombuffer(view, dtype=np.uint8))
-      devices = tuple(Device[name] for name in dict.fromkeys(q.device for q in queues))
+      devices = tuple(Device[name] for name in dict.fromkeys(buffer.device for buffer in buffers))
       arrays = tuple(small.npy.values())
 
       def reset():
@@ -127,6 +131,8 @@ def _adapter_class():
         for view in views:
           view.fill(0)
         small.prev_desire.fill(0)
+        if chronos:
+          small.turn_frames = 0
         for array in arrays:
           array.fill(0)
 

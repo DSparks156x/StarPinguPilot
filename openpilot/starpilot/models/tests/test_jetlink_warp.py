@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
+from tinygrad import Tensor
 
 from openpilot.starpilot.models import jetlink_adapter
 from openpilot.starpilot.models.jetlink_warp import CatalogWarp
@@ -46,7 +47,7 @@ def small_model(descriptor_shape=SHAPE, descriptor=True, live=True, copied="a CP
   small = NS(warp_copied=copied, camera_warp_descriptor=NS(output_shape=descriptor_shape, dtype=np.dtype(np.uint8)) if descriptor else None,
              warp_enqueue=enqueue, vision_input_names=("img", "big_img"), npy=npy,
              input_queues={"tfm": "tfm queue", "big_tfm": "big_tfm queue", "img_q": "history"},
-             warp_input_keys=("tfm", "big_tfm"), _blob_cache={}, frame_buf_size=32, warp_device="QCOM")
+             warp_input_keys=("tfm", "big_tfm"), _blob_cache={}, frame_buf_size=32, warp_device="QCOM", _mapped_camera_transforms=False)
   # the runner's own warp call, over this model's fakes
   small.warp_frames = MethodType(CatalogModelState.warp_frames, small)
   return small, calls, buffers
@@ -100,7 +101,9 @@ def test_a_moved_output_is_sent_from_where_it_is_and_any_other_copied_out(copied
 def runner_buffer(device):
   buffer = FakeBuffer(device=device)
   small = CatalogModelState.__new__(CatalogModelState)
-  small.warp_enqueue = NS(captured=NS(ret=output(buffer)))
+  # The production move path admits only a captured Tensor, not an arbitrary output object.
+  tensor = Mock(spec=Tensor, uop=NS(base=NS(buffer=buffer)))
+  small.warp_enqueue = NS(captured=NS(ret=tensor))
   return small, buffer
 
 
@@ -118,6 +121,16 @@ def test_the_runner_moves_a_comma_warps_output():
   cpu.move_warp_output(move)
   move.assert_not_called()
   assert cpu.warp_copied == "a CPU buffer"
+
+
+@pytest.mark.parametrize("captured", [None, NS(ret=None), NS(ret=output(FakeBuffer(device="QCOM")))])
+def test_the_runner_refuses_missing_or_non_tensor_warp_output(captured):
+  small = CatalogModelState.__new__(CatalogModelState)
+  small.warp_enqueue = NS(captured=captured)
+  move = Mock()
+  small.move_warp_output(move)
+  move.assert_not_called()
+  assert small.warp_copied == "warp has no captured Tensor output"
 
 
 def test_the_move_comes_before_warmup_links_the_warp():

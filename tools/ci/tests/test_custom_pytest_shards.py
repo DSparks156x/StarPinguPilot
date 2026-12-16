@@ -151,6 +151,53 @@ def test_changed_source_in_all_jobs_denied_against_checkout(jobs):
     shards.aggregate(directory, 2)
 
 
+@pytest.mark.parametrize('mutation', [None, 'revision', 'tree', 'source', 'source_mode', 'recipe',
+                                     'extra_input', 'missing_output', 'native_bytes', 'native_mode'])
+def test_real_build_comparison_keeps_checkout_and_native_guards(jobs, monkeypatch, mutation):
+  from tools.ci.lifecycle_shards import same_build_inputs
+  directory, paths, catalog = jobs
+  name = 'openpilot/selfdrive/pandad/tests/test_panda_faults'
+  recipe = 'openpilot/selfdrive/pandad/SConscript'
+  inventory_path = Path(shards.__file__).with_name('lifecycle_build_outputs.json')
+  inventory = json.loads(inventory_path.read_text())
+  record = {'sha256': 'a' * 64, 'mode': 0o644}
+  expected = source()
+  expected['build'] = {
+    'inputs': {'revision': 'commit', 'tree': 'tree', 'tracked_inputs': {name + '.cc': copy.deepcopy(record), recipe: copy.deepcopy(record)},
+               'changes': {}, 'untracked': {}, 'recipes': {recipe: copy.deepcopy(record)},
+               'output_inventory_sha256': shards.checksum(inventory_path.read_bytes())},
+    'declared_outputs': {path: copy.deepcopy(record) if row['required_tracked'] else None for path, row in inventory.items()},
+  }
+  monkeypatch.setattr(shards, 'source_snapshot', lambda root=shards.ROOT: copy.deepcopy(expected))
+  monkeypatch.setattr(shards, 'same_build_inputs', same_build_inputs)
+  for path in paths:
+    built = copy.deepcopy(expected)
+    built['build']['declared_outputs'][name] = {'sha256': 'b' * 64, 'mode': 0o755}
+    if mutation in ('revision', 'tree'):
+      built['build']['inputs'][mutation] = 'different'
+    elif mutation == 'source':
+      built['build']['inputs']['tracked_inputs'][name + '.cc']['sha256'] = 'c' * 64
+    elif mutation == 'source_mode':
+      built['build']['inputs']['tracked_inputs'][name + '.cc']['mode'] = 0o755
+    elif mutation == 'recipe':
+      built['build']['inputs']['recipes'][recipe] = {'sha256': 'c' * 64, 'mode': 0o644}
+    elif mutation == 'extra_input':
+      built['build']['inputs']['untracked'][name + '_other'] = record
+    elif mutation == 'missing_output':
+      del built['build']['declared_outputs'][name]
+    after = copy.deepcopy(built)
+    if mutation == 'native_bytes':
+      after['build']['declared_outputs'][name]['sha256'] = 'c' * 64
+    elif mutation == 'native_mode':
+      after['build']['declared_outputs'][name]['mode'] = 0o644
+    rewrite(path, 'receipt.json', lambda d, before=built, after=after: d.update(source_before=before, source_after=after))
+  if mutation is None:
+    assert shards.aggregate(directory, 2)['cases_passed'] == len(catalog)
+  else:
+    with pytest.raises(ValueError):
+      shards.aggregate(directory, 2)
+
+
 @pytest.mark.parametrize('count', [24, 32])
 def test_exact_parameter_nodes_whole_other_modules_and_bounded_heavy_groups(count):
   heavy = 'openpilot/starpilot/car/toyota/tests/test_legacy_advert_callers.py'
@@ -307,6 +354,14 @@ def test_real_module_collection_skip_denied_even_when_other_cases_pass(tmp_path)
 def unavailable_observation(guard):
   return {'gpu_env': {'STARPILOT_AUTO_GL_TEST': None}, 'netifaces': {'importable': False},
           'real_xapk': {'path': shards.REAL_XAPK, 'exists': False}}[guard]
+
+
+def test_audited_capability_fingerprints_match_current_sources():
+  """A binding migration must re-audit pins without broadening any skip guard."""
+  for node, row in shards.policy()['capability_skips'].items():
+    assert shards.blob_id(shards.ROOT / node.split('::')[0]) == row['source_blob'], node
+    if 'guard_source_path' in row:
+      assert shards.blob_id(shards.ROOT / row['guard_source_path']) == row['guard_source_blob'], node
 
 
 def skipped_reports(node, reason):
@@ -651,3 +706,48 @@ def test_ford_library_cases_keep_complete_timelines_in_bounded_groups(count):
   reverse, reverse_loads = shards.partition(list(reversed(catalog)), count)
   assert [set(group) for group in reverse] == [set(group) for group in assignment]
   assert reverse_loads == loads
+
+
+@pytest.mark.parametrize('groups', [1, 4, 8, 32])
+def test_shard_groups_cover_every_index_once(groups):
+  indices = [index for group in range(groups) for index in shards.group_indices(group, groups, 32)]
+  assert sorted(indices) == list(range(32))
+
+
+@pytest.mark.parametrize('group, groups', [(-1, 8), (8, 8), (0, 0), (0, 33)])
+def test_invalid_shard_group_denied(group, groups):
+  with pytest.raises(ValueError):
+    shards.group_indices(group, groups, 32)
+
+
+def test_real_concurrent_groups_and_aggregate_keep_every_case(tmp_path, monkeypatch):
+  wrapper = tmp_path / 'tools/ci/run_host_tests.py'
+  wrapper.parent.mkdir(parents=True)
+  wrapper.write_bytes((Path(__file__).parents[1] / 'run_host_tests.py').read_bytes())
+  tests = tmp_path / 'openpilot/starpilot/tests'
+  tests.mkdir(parents=True)
+  for name in ('a', 'b', 'c', 'd'):
+    (tests / f'test_{name}.py').write_text(f'import os\ndef test_{name}():\n assert os.environ["PARAMS_ROOT"]\n')
+  monkeypatch.setattr(shards, 'ROOT', tmp_path)
+  monkeypatch.setattr(shards, 'source_snapshot', lambda root=tmp_path: source())
+  monkeypatch.setattr(shards, 'same_build_inputs', lambda a, b: a == b)
+  monkeypatch.setenv('PYTHONPATH', str(Path(__file__).parents[3]))
+  for group in range(2):
+    assert shards.run_group(group, 2, 4, tmp_path / 'jobs' / f'group-{group}') == 0
+  result = shards.aggregate(tmp_path / 'jobs', 4)
+  assert result['cases_passed'] == 4
+  assert result['status'] == 'completed'
+
+
+def test_timing_sensitive_modules_share_only_the_last_shard():
+  timing = sorted(shards.policy()['timing_sensitive'])
+  catalog = [f'{module}::test_case' for module in timing] + [f'other/test_{index}.py::test_case' for index in range(40)]
+  assignment, _ = shards.partition(catalog, 8)
+  assert sorted(node.split('::')[0] for node in assignment[-1]) == timing
+  assert not any(node.split('::')[0] in timing for shard in assignment[:-1] for node in shard)
+  assert all(assignment[:-1])
+
+
+def test_last_group_runs_only_the_timing_shard():
+  assert shards.group_indices(8, 9, 32) == [31]
+  assert 31 not in [index for group in range(8) for index in shards.group_indices(group, 9, 32)]

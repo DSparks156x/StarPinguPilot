@@ -90,7 +90,8 @@ class SpotifySetup:
     self._require_session(session)
     prefs = preferences.load(self.layout)
     try:
-      devices = [{'address': d['address'], 'name': d['name'], 'connected': d.get('connected') is True}
+      devices = [{'address': d['address'], 'name': d['name'], 'connected': d.get('connected') is True,
+                  'audioSink': d.get('audioSink') is True}
                  for d in self.paired_devices(session) if d.get('paired')]
     except Exception:
       devices = []
@@ -156,12 +157,28 @@ class SpotifySetup:
       raise SetupRejected(str(error)) from error
     return self.status(session)
 
+  def test_alert(self, session: tuple) -> dict:
+    self._require_session(session)
+    from openpilot.starpilot.audio.starport_alerts import ADDRESS, PREVIEW
+    prefs = preferences.load(self.layout)
+    if not prefs.car_alerts or prefs.output != 'starport' or not prefs.alert_volume:
+      raise SetupRejected('Enable car speaker alerts and raise the alert volume first')
+    try:
+      with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        sock.setblocking(False)
+        sock.sendto(PREVIEW, ADDRESS)
+    except OSError as error:
+      raise SetupRejected('Connect StarPort and select its music output, then try again') from error
+    return self.status(session)
+
   def save_preferences(self, session: tuple, payload: dict) -> dict:
     self._require_session(session)
     current = preferences.load(self.layout)
     fields = {'deviceName': 'device_name', 'cacheMb': 'cache_mb', 'initialVolume': 'initial_volume',
               'output': 'output', 'outputAddress': 'output_address', 'source': 'source', 'phoneAddress': 'phone_address',
-              'pauseMute': 'pause_mute', 'skipMute': 'skip_mute'}
+              'pauseMute': 'pause_mute', 'skipMute': 'skip_mute', 'pullOnroad': 'pull_onroad',
+              'carAlerts': 'car_alerts', 'alertVolume': 'alert_volume', 'duckAlerts': 'duck_alerts',
+              'duckLevel': 'duck_level', 'muteCommaAlerts': 'mute_comma_alerts'}
     if not isinstance(payload, dict) or not payload or set(payload) - set(fields):
       raise SetupRejected('Invalid Spotify settings')
     values = {**current.__dict__, **{fields[key]: value for key, value in payload.items()}}

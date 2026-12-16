@@ -2,7 +2,7 @@ import unittest
 import numpy as np
 
 from opendbc.car.gm.tests.test_ascm_intercept import params
-from opendbc.car.gm.values import CAR, ORDINARY_CC_CAR, is_ordinary_cc_profile, CruiseButtons, GMFlags
+from opendbc.car.gm.values import CAR, ORDINARY_CC_CAR, XT5_CC_WORD, is_ordinary_cc_profile, CruiseButtons, GMFlags
 from opendbc.car.gm.ordinary_cc import button_request, ButtonCadence, policy_for
 from opendbc.car.gm.feature_capabilities import longitudinal_supported
 from opendbc.car.gm.lateral import lane_centering_supported
@@ -94,7 +94,7 @@ class TestOrdinaryCc(unittest.TestCase):
       for release in (False, True):
         for alpha in (False, True):
           cp = params(identity, alpha=alpha, release=release)
-          self.assertEqual(cp.safetyConfigs[0].safetyParam, 0xC160)
+          self.assertEqual(cp.safetyConfigs[0].safetyParam, XT5_CC_WORD if identity == CAR.CADILLAC_XT5_CC else 0xC160)
           self.assertTrue(cp.openpilotLongitudinalControl)
           self.assertFalse(cp.pcmCruise)
           self.assertFalse(cp.alphaLongitudinalAvailable)
@@ -161,6 +161,36 @@ class TestOrdinaryCc(unittest.TestCase):
     self.assertFalse(cadence.ready(32, 0, CruiseButtons.RES_ACCEL, .2))
     self.assertFalse(cadence.ready(33, 1, CruiseButtons.RES_ACCEL, .2))
     self.assertTrue(cadence.ready(34, 1, CruiseButtons.RES_ACCEL, .2))
+
+  def test_xt5_sends_speed_buttons_with_forward_transmission_and_unsupported_wheel_directions(self):
+    from opendbc.can import CANPacker
+    from opendbc.car import Bus, structs
+    from opendbc.car.gm.interface import CarInterface
+    from opendbc.car.gm.values import DBC
+    cp = params(CAR.CADILLAC_XT5_CC)
+    packer = CANPacker(DBC[cp.carFingerprint][Bus.pt])
+    command = structs.CarControl(enabled=True, latActive=True, longActive=True)
+    for accel, expected in ((.5, CruiseButtons.RES_ACCEL), (-.5, CruiseButtons.DECEL_SET)):
+      command.actuators.accel = accel
+      ci = CarInterface(cp)
+      seen = False
+      for tick in range(120):
+        now = 1_000_000_000 + tick * 10_000_000
+        # Keep the selector in D while the transmission briefly reports Shifting.
+        transmission = 9 if 30 <= tick < 80 else 11
+        frames = [f for f in qualified_frames(packer, tick % 4) if f[0] not in (0x1F5, 0x34A, 0x3D1)]
+        frames += [packer.make_can_msg('ECMPRDNL2', 0, {'PRNDL2': 4, 'TransmissionState': transmission}),
+                   packer.make_can_msg('EBCMWheelSpdRear', 0, {'RLWheelSpd': 60, 'RRWheelSpd': 60, 'RLWheelDir': 3, 'RRWheelDir': 3}),
+                   packer.make_can_msg('ECMCruiseControl', 0, {'CruiseActive': 1, 'CruiseSetSpeed': 60})]
+        ci.update([(now, frames)])
+        _, sends = ci.apply(command.as_reader(), now)
+        buttons = [(data[5] >> 4) & 7 for addr, data, bus in sends if addr == 0x1E1 and bus == 0]
+        self.assertTrue(all(button == expected for button in buttons), (tick, buttons))
+        if transmission != 9:
+          self.assertFalse(buttons, tick)
+        if transmission == 9:
+          seen |= bool(buttons)
+      self.assertTrue(seen, expected)
 
   def test_xt4_burst_strict_native_interval_and_nominal_cadence(self):
     from opendbc.can import CANPacker
@@ -351,8 +381,8 @@ class TestOrdinaryCc(unittest.TestCase):
       cp = params(identity)
       prepare_disable_longitudinal(cp, True)
       self.assertFalse(cp.openpilotLongitudinalControl)
-      self.assertFalse(cp.pcmCruise)
-      self.assertEqual(cp.safetyConfigs[0].safetyParam, 0xC160)
+      self.assertTrue(cp.pcmCruise)
+      self.assertEqual(cp.safetyConfigs[0].safetyParam, 16)
       ci = CarInterface(cp)
       packer = CANPacker(DBC[identity][Bus.pt])
       control = structs.CarControl(enabled=True, latActive=True, longActive=True)
@@ -440,12 +470,12 @@ class TestOrdinaryCc(unittest.TestCase):
       with OpenpilotPrefix(), patch.dict(os.environ, {'SIMULATION': '1'}):
         saved = Params()
         saved.put_bool('OpenpilotEnabledToggle', True, block=True)
-        saved.put_bool('DisableOpenpilotLongitudinal', True, block=True)
+        saved.put_bool('DisableOpenpilotLongitudinal', False, block=True)
         saved.put_bool('IsMetric', True, block=True)
         cp = params(identity)
         ci = CarInterface(cp)
         card = Car(CI=ci, RI=RadarInterface(cp))
-        self.assertFalse(card.CP.openpilotLongitudinalControl)
+        self.assertTrue(card.CP.openpilotLongitudinalControl)
         self.assertFalse(card.CP.pcmCruise)
         self.assertEqual(card.CP.safetyConfigs[0].safetyParam, 0xC160)
         self.assertTrue(card.volt_cc_selected)
@@ -573,15 +603,15 @@ class TestMalibuHybridCc(unittest.TestCase):
               self.assertEqual(cp.safetyConfigs[0].safetyParam, 0xE804 + int(removed))
 
   def test_semantic_unknown_packets_do_not_release_a_physical_press(self):
-    from opendbc.car.gm.hybrid_cc import HybridButtons, custom_bytes, standard_set_bytes
+    from opendbc.car.gm.hybrid_cc import HybridButtons, standard_set_bytes
     buttons = HybridButtons()
 
     def receive(stamp, raw):
       buttons.observe_packets([(stamp, [(0x1E1, raw, 0)])])
       return buttons.update(True)[2]
     self.assertEqual(receive(1, bytes.fromhex('000000410015ee')), [])
-    self.assertEqual(receive(2, custom_bytes('resume', 0, 0x41)), [(1, 2)])
-    for stamp, word in enumerate(('10ff', '1add', '659e', '6f7c'), 3):
+    self.assertEqual(receive(2, bytes.fromhex('000000410020ef')), [(1, 2)])
+    for stamp, word in enumerate(('20ee', '25df', '2acc', '2fbd'), 3):
       self.assertEqual(receive(stamp, bytes.fromhex('0000004100' + word)), [])
     self.assertEqual(receive(8, bytes.fromhex('00000041001fcc')), [(2, 1)])
     self.assertEqual(receive(9, standard_set_bytes(2)), [(1, 3)])
@@ -790,7 +820,8 @@ class TestMalibuHybridCc(unittest.TestCase):
                      packer.make_can_msg('ECMPRDNL2', 0, {'PRNDL2': 7, 'ManualMode': 1}),
                      packer.make_can_msg('EBCMRegenPaddle', 0, {}),
                      (0x1E1, bytes.fromhex('000000010015ee' if tick % 2 else '00000001001fcc'), 0)]
-          sensor = bytearray((612).to_bytes(2, 'big') + (285).to_bytes(2, 'big') + bytes((tick % 16, 0)))
+          sensor = bytearray((1000 if blocked and fault == 'accelerator' else 612).to_bytes(2, 'big') +
+                             (500 if blocked and fault == 'accelerator' else 285).to_bytes(2, 'big') + bytes((tick % 16, 0)))
           sensor[-1] = pedal_crc(sensor)
           frames.append((0x201, bytes(sensor), 0))
           if not removed:
@@ -820,7 +851,7 @@ class TestMalibuHybridCc(unittest.TestCase):
             recovered |= tick >= 210 and bool(statuses)
           if removed and blocked and (fault != 'main_expiry' or tick >= 110):
             if fault == 'accelerator':
-              self.assertFalse(state.gasPressed)  # Healthy pedal data replaces the host gas state.
+              self.assertTrue(state.gasPressed)  # The physical sensor, not ECU output, is driver input.
               self.assertTrue(ci.CS.hybrid_status.accelerator_pressed)
             if fault == 'main_expiry':
               self.assertGreater(now - ci.CS.hybrid_status.main_ns, 300_000_000)

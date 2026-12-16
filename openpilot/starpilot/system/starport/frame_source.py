@@ -24,6 +24,7 @@ detected by the sequence number and retried by the consumer.
 
 from __future__ import annotations
 
+import math
 import mmap
 import os
 import struct
@@ -35,6 +36,11 @@ MAGIC = 0x53464141  # "AAFS"
 VERSION = 1
 HEADER_SIZE = 4096
 MAX_WIDTH, MAX_HEIGHT = 1920, 1080
+
+
+def supported_size(width: int, height: int) -> bool:
+  """Landscape up to 1920x1080, or the same bounds turned portrait."""
+  return 0 < min(width, height) <= MAX_HEIGHT and 0 < max(width, height) <= MAX_WIDTH
 FILE_SIZE = HEADER_SIZE + MAX_WIDTH * MAX_HEIGHT * 4
 
 FORMAT_RGBA, FORMAT_NV12 = 0, 1
@@ -96,6 +102,42 @@ class Frame:
   pixel_format: int = FORMAT_RGBA
 
 
+LUMA_STEP = 16
+
+
+def luma_summary(frame: Frame, left: int, top: int, width: int, height: int) -> dict:
+  """Brightness of a sparse grid inside one rectangle of the frame: mean, spread and the share of near-black samples."""
+  left, top = max(0, left), max(0, top)
+  right, bottom = min(frame.width, left + width), min(frame.height, top + height)
+  nv12 = frame.pixel_format == FORMAT_NV12
+  bpp, channel, black = (1, 0, 24) if nv12 else (4, 1, 16)  # NV12 black is Y=16; RGBA uses green as a luma stand-in
+  samples = bytearray()
+  for y in range(top, bottom, LUMA_STEP):
+    row = y * frame.width * bpp
+    samples += frame.data[row + left * bpp + channel:row + right * bpp:LUMA_STEP * bpp]
+  if not samples:
+    return {}
+  count = len(samples)
+  mean = sum(samples) / count
+  spread = math.sqrt(max(0.0, sum(value * value for value in samples) / count - mean * mean))
+  dark = sum(1 for value in samples if value <= black)
+  return {"mean": round(mean, 1), "std": round(spread, 1), "dark_pct": round(100 * dark / count, 1), "samples": count}
+
+
+def frame_brightness(frame, mode) -> dict:
+  """Brightness of the last sent frame inside the area the car shows, and across the whole frame, for the stats log."""
+  if frame is None or mode is None or not mode.width or not mode.height:
+    return {}
+  sx, sy = frame.width / mode.width, frame.height / mode.height
+  margin_w, margin_h = mode.margin_width or 0, mode.margin_height or 0
+  left = mode.content_left if mode.content_left is not None else margin_w // 2
+  top = mode.content_top if mode.content_top is not None else margin_h - margin_h // 2
+  visible = luma_summary(frame, round(left * sx), round(top * sy), round((mode.width - margin_w) * sx),
+                         round((mode.height - margin_h) * sy))
+  whole = luma_summary(frame, 0, 0, frame.width, frame.height)
+  return {"luma_visible": visible, "luma_frame": whole} if visible else {}
+
+
 def fit_content(source_w: int, source_h: int, width: int, height: int, margin_w: int, margin_h: int) -> tuple[int, int, int, int]:
   """Largest undistorted rectangle for the source inside the receiver's visible area.
 
@@ -137,7 +179,7 @@ class FrameConsumer:
     _SENT.pack_into(self.mm, _SENT_OFFSET, 0)
 
   def configure(self, request: FrameRequest) -> None:
-    if not (0 < request.width <= MAX_WIDTH and 0 < request.height <= MAX_HEIGHT) or request.width % 2 or request.height % 2:
+    if not supported_size(request.width, request.height) or request.width % 2 or request.height % 2:
       raise ValueError("Unsupported frame size")
     if not (0 <= request.margin_w < request.width and 0 <= request.margin_h < request.height) or request.interval_us <= 0:
       raise ValueError("Unsupported frame geometry")
@@ -254,7 +296,7 @@ class FrameProducer:
     explicit = bool(fields[12] & FLAG_CONTENT_ORIGIN)
     request = FrameRequest(fields[8], fields[9], fields[10], fields[11], fields[14], fields[12] & ~FLAG_CONTENT_ORIGIN,
                            fields[15] & 0xffff if explicit else None, fields[15] >> 16 if explicit else None)
-    if not (0 < request.width <= MAX_WIDTH and 0 < request.height <= MAX_HEIGHT) or request.interval_us <= 0 or \
+    if not supported_size(request.width, request.height) or request.interval_us <= 0 or \
        request.margin_w >= request.width or request.margin_h >= request.height or \
        not 0 <= request.left <= request.margin_w or not 0 <= request.top <= request.margin_h:
       return None
