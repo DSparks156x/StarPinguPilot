@@ -53,11 +53,11 @@ class AppearanceSettingsTests(unittest.TestCase):
     self.assertEqual(onroad_appearance(self.params), OnroadAppearance())
     self.assertEqual(tuple(row.key for row in self.owner.snapshot(Profile.LARGE).rows),
                      ("DeveloperSidebar", "HidePersonalityAlerts", "ShowBrakeStatus", "HideLeadMarker", "LeadInfo",
-                      "BlindSpotMetrics", "SignalMetrics", "TurnByTurn:large", "ShowTamagotchi", "ReduceMotion"))  # StarPinguPilot: ShowTamagotchi
+                      "BlindSpotMetrics", "SignalMetrics", "ShowTamagotchi", "TurnByTurn:large", "ReduceMotion"))  # StarPinguPilot: ShowTamagotchi
     self.assertEqual(tuple(row.key for row in self.owner.snapshot(Profile.COMPACT).rows),
                      ("CameraView", "DriverCamera", "StockConfidenceBallWidget", "HidePersonalityAlerts", "ShowBrakeStatus",
-                      "HideLeadMarker", "LeadInfo", "SignalMetrics", "BlindSpotMetrics", "TurnByTurn:compact",
-                      "TurnByTurnAutoHide", "TurnByTurnPopout", "ShowTamagotchi"))  # StarPinguPilot
+                      "HideLeadMarker", "LeadInfo", "SignalMetrics", "BlindSpotMetrics", "ShowTamagotchi",
+                      "TurnByTurn:compact", "TurnByTurnAutoHide", "TurnByTurnPopout"))  # StarPinguPilot
     # Widget visibility, the stopped timer and Rainbow Road moved into the onroad layout.
     for profile in Profile:
       self.assertFalse(set(RETIRED_DISPLAY_KEYS) & {row.key for row in self.owner.snapshot(profile).rows})
