@@ -160,6 +160,19 @@ int main() {
     assert(aol_runtime_enabled(false, vw, VEHICLE_REGISTRY) == expected);
     assert(!aol_capable(vw, 25U, VEHICLE_REGISTRY));
   }
+  // StarPinguPilot: PQ. Sharan words 8/9 exactly; the PQ_AOL word (1024) with any option bits, openpilot long (1) only
+  // as the Audi TT ECU ACC (1 | 2048), Full ACC (4096) only on top of it, PLA (8192) either way.
+  for (uint32_t word = 0U; word <= 65535U; ++word) {
+    const bool pingu = ((word & 1024U) != 0U) && (((word & 1U) != 0U) == ((word & 2048U) != 0U)) &&
+                       (((word & 4096U) == 0U) || ((word & 2048U) != 0U));
+    assert(volkswagen_pq_aol_param(static_cast<uint16_t>(word)) == ((word == 8U) || (word == 9U) || pingu));
+  }
+  for (const uint16_t word : {0x404U, 0x2404U, 0x0C05U, 0x1C05U, 0x2C05U, 0x3C05U, 0x0E4DU, 0x3FFDU}) {
+    assert(volkswagen_pq_aol_param(word));
+  }
+  for (const uint16_t word : {0x405U, 0x2405U, 0x0C04U, 0x1404U, 0x1405U, 0x1C04U, 0x0804U, 0x0805U}) {
+    assert(!volkswagen_pq_aol_param(word));
+  }
   for (const uint16_t word : {8U, 24U}) {
     AolAxisNegotiator negotiator(VEHICLE_REGISTRY);
     FakeTransport transport;

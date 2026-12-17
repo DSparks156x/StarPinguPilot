@@ -44,13 +44,22 @@ class LightCommandSource:
 
 
 def compose(CS, companion, *, valid: bool, car_state_stamp: int):
-  """Add the TT light state to this frame's starpilotCarState companion (lightd input)."""
+  """Add the TT light state (lightd input) and PLA / ECU ACC status to this frame's starpilotCarState companion."""
   lights = getattr(CS, 'light_state', None)
-  if lights is None:
+  pla = getattr(CS, 'pq_pla', None)
+  acc = getattr(CS, 'pq_acc', None)
+  if lights is None and pla is None and acc is None:
     return companion
   if companion is None:
     companion = messaging.new_message('starpilotCarState', valid=valid, logMonoTime=car_state_stamp)
-  companion.starpilotCarState.sourceCarStateMonoTime = car_state_stamp
-  for name, value in asdict(lights).items():
-    setattr(companion.starpilotCarState, name, value)
+  scs = companion.starpilotCarState
+  scs.sourceCarStateMonoTime = car_state_stamp
+  if lights is not None:
+    for name, value in asdict(lights).items():
+      setattr(scs, name, value)
+  scs.pqPlaState = int(pla.state) & 0xFF if pla is not None else 255
+  if pla is not None:
+    scs.pqPlaAbort = int(pla.abort) & 0xFF
+  if acc is not None:
+    scs.pqAccState = int(acc.state) & 0xFF
   return companion

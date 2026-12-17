@@ -8,6 +8,11 @@ from opendbc.safety.tests.libsafety import libsafety_py
 
 BUS = 1
 TT_PARAM = VolkswagenSafetyFlags.PQ_NO_EXT_CAN | VolkswagenSafetyFlags.PQ_AOL
+# Audi TT modes (opendbc/car/volkswagen/pq_modes.py): PLA steering, ECU ACC / Full ACC openpilot long
+ECU_ACC = VolkswagenSafetyFlags.LONG_CONTROL | VolkswagenSafetyFlags.PQ_ECU_ACC
+FULL_ACC = ECU_ACC | VolkswagenSafetyFlags.PQ_FULL_ACC
+PLA = VolkswagenSafetyFlags.PQ_PLA
+TT_MODES = (0, PLA, ECU_ACC, ECU_ACC | PLA, FULL_ACC, FULL_ACC | PLA)
 
 
 class TestVolkswagenPqAol(unittest.TestCase):
@@ -28,22 +33,26 @@ class TestVolkswagenPqAol(unittest.TestCase):
     self.counter = 0
 
   def packet(self, name, fields, bus=BUS):
+    if name == "Lenkwinkel_1":
+      from opendbc.safety.tests.test_volkswagen_pq_pla import lw1_crc
+      return self.packer.make_can_msg_safety(name, bus, {"LW1_ID": 0x80, **fields}, fix_checksum=lw1_crc)
     return self.packer.make_can_msg_safety(name, bus, fields)
 
   def feed(self, main=True, engaged=False, reverse=False, eps=3, cancel=False, brake=False, moving=True, omit=None,
-           wrong_bus=None, request=1):
+           wrong_bus=None, request=1, set_button=False):
     self.time += 20_000
     self.counter = (self.counter + 1) % 16
     self.safety.set_timer(self.time)
     sources = (
       ("Bremse_1", {"BR1_Rad_kmh": 40 if moving else 0}),
       ("Lenkhilfe_3", {"LH3_LM": 0, "COUNTER": self.counter}),
+      ("Lenkwinkel_1", {"LW1_Zaehler": self.counter}),  # PLA rx check
       ("Lenkhilfe_2", {"LH2_Sta_HCA": eps}),
       ("Gate_Komf_1", {"GK1_Rueckfahr": int(reverse)}),
       ("Motor_3", {"MO3_Pedalwert": 0}),
       ("Motor_2", {"MO2_BLS": int(brake), "MO2_Sta_GRA": 1 if engaged else 0}),
       ("Motor_5", {"MO5_GRA_Hauptsch": int(main)}),
-      ("GRA_Neu", {"GRA_Abbrechen": int(cancel), "COUNTER": self.counter}),
+      ("GRA_Neu", {"GRA_Abbrechen": int(cancel), "GRA_Neu_Setzen": int(set_button), "COUNTER": self.counter}),
     )
     for name, fields in sources:
       if name != omit:
@@ -176,10 +185,106 @@ class TestVolkswagenPqAol(unittest.TestCase):
 
   def test_mismatched_configuration_sends_nothing(self):
     for param, experience in ((TT_PARAM, 0), (VolkswagenSafetyFlags.PQ_NO_EXT_CAN, 32),
-                              (TT_PARAM | VolkswagenSafetyFlags.LONG_CONTROL, 32)):
+                              (TT_PARAM | VolkswagenSafetyFlags.LONG_CONTROL, 32),
+                              (TT_PARAM | VolkswagenSafetyFlags.PQ_ECU_ACC, 32),
+                              (TT_PARAM | VolkswagenSafetyFlags.LONG_CONTROL | VolkswagenSafetyFlags.PQ_FULL_ACC, 32),
+                              (TT_PARAM | ECU_ACC, 0), (TT_PARAM | PLA, 0)):
       self.configure(param, experience)
       self.safety.set_controls_allowed(True)
       assert not self.safety.safety_tx_hook(self.hca()), (param, experience)
+      assert self.safety.aol_get_permission_mask() == 0, (param, experience)
+
+  # Audi TT modes: {HCA, PLA} x {Stock CC, ECU ACC, Full ACC}. Lateral (main switch) and long (Set/Resume) are separate.
+
+  def engage_long(self, **kwargs):
+    self.feed(set_button=True, **kwargs)
+    self.feed(**kwargs)  # falling edge of Set
+    assert self.safety.get_controls_allowed()
+
+  def test_every_mode_arms_lateral_from_the_main_switch(self):
+    for mode in TT_MODES:
+      self.configure(TT_PARAM | mode)
+      for _ in range(30):
+        self.feed(request=3)
+        assert self.safety.aol_get_permission_mask() == 0, mode  # latched main at startup: nothing
+      for _ in range(12):
+        self.feed(main=False, request=3)
+      self.feed(request=3)
+      assert self.safety.aol_get_permission_mask() == 1, mode  # lateral only, long not engaged
+      assert not self.safety.get_controls_allowed(), mode
+      self.feed(main=False, request=3)
+      assert self.safety.aol_get_permission_mask() == 0, mode
+
+  def test_ecu_acc_long_is_its_own_axis(self):
+    for mode in (ECU_ACC, FULL_ACC, ECU_ACC | PLA, FULL_ACC | PLA):
+      self.configure(TT_PARAM | mode)
+      self.arm()
+      self.feed(request=3)
+      assert self.safety.aol_get_permission_mask() == 1, mode
+      self.engage_long(request=3)
+      assert self.safety.aol_get_permission_mask() == 3, mode
+      self.feed(request=1)
+      assert self.safety.aol_get_permission_mask() == 1, mode  # the host owns each axis request
+      self.feed(request=2)
+      assert self.safety.aol_get_permission_mask() == 2, mode
+      self.feed(cancel=True, request=3)  # Cancel ends long, lateral stays with the main switch
+      assert self.safety.aol_get_permission_mask() == 1, mode
+      self.engage_long(request=3)
+      self.feed(brake=True, request=3)  # so does the brake
+      assert self.safety.aol_get_permission_mask() == 1, mode
+      self.feed(main=False, request=3)  # main off ends both
+      assert self.safety.aol_get_permission_mask() == 0, mode
+      assert not self.safety.get_controls_allowed(), mode
+
+  def test_ecu_acc_long_engagement_does_not_need_the_lateral_arm(self):
+    for mode in (ECU_ACC, FULL_ACC | PLA):
+      self.configure(TT_PARAM | mode)
+      for _ in range(12):
+        self.feed(request=2)  # main on at startup, never cycled: lateral not armed
+      assert self.safety.aol_get_permission_mask() == 0, mode
+      self.engage_long(request=2)
+      assert self.safety.aol_get_permission_mask() == 2, mode
+      # an openpilot long engagement arms lateral too (the engaged host requests both), and it outlives Cancel
+      self.feed(request=3)
+      assert self.safety.aol_get_permission_mask() == 3, mode
+      self.feed(cancel=True, request=3)
+      assert self.safety.aol_get_permission_mask() == 1, mode
+
+  def test_ecu_acc_motor2_status_alone_neither_arms_nor_engages(self):
+    # With ECU ACC, MO2_Sta_GRA only reports that the ECU accepted openpilot's ACC: never an engagement by itself
+    self.configure(TT_PARAM | ECU_ACC)
+    for _ in range(12):
+      self.feed(engaged=True, request=3)
+    assert self.safety.aol_get_permission_mask() == 0
+    assert not self.safety.get_controls_allowed()
+
+  def test_ecu_acc_set_with_main_off_does_not_engage(self):
+    self.configure(TT_PARAM | ECU_ACC)
+    for _ in range(12):
+      self.feed(main=False, request=3)
+    self.feed(main=False, set_button=True, request=3)
+    self.feed(main=False, request=3)
+    assert not self.safety.get_controls_allowed()
+    assert self.safety.aol_get_permission_mask() == 0
+
+  def test_stock_cc_never_grants_long(self):
+    for mode in (0, PLA):
+      self.configure(TT_PARAM | mode)
+      for _ in range(12):
+        self.feed()
+      self.feed(engaged=True, request=3)
+      self.feed(engaged=True, request=3)
+      assert self.safety.get_controls_allowed()
+      assert self.safety.aol_get_permission_mask() == 1, mode
+
+  def test_ecu_acc_long_needs_a_host_request(self):
+    self.configure(TT_PARAM | ECU_ACC)
+    self.arm()
+    self.engage_long(request=1)
+    assert self.safety.aol_get_permission_mask() == 1
+    self.time += 400_000
+    self.safety.set_timer(self.time)
+    assert self.safety.aol_get_permission_mask() == 0
 
   def test_without_aol_stock_behaviour_unchanged(self):
     self.configure(VolkswagenSafetyFlags.PQ_NO_EXT_CAN, 0)

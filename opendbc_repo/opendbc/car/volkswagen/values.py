@@ -224,6 +224,10 @@ class VolkswagenSafetyFlags(IntFlag):
   # bits 3-5 / 6-8: PQ HCA rate up / down, see hca_tuning.py
   PQ_LIGHT_TX = 512  # bit 9: allow mFLA_1 (0x65A) camera lights on bus 1, see fla.py
   PQ_AOL = 1024  # bit 10: always-on lateral with alternativeExperience 32, see safety/modes/volkswagen_pq_aol.h
+  # bits 11-13: Audi TT ECU ACC / Full ACC / PLA, see openpilot/starpilot/car/volkswagen/TT_PLA_ACC_DESIGN.md
+  PQ_ECU_ACC = 2048  # openpilot long through the ACC-coded engine ECU (ACC_System 0x368), needs LONG_CONTROL
+  PQ_FULL_ACC = 4096  # + ABS braking through EPB_1 0x5C0 (MK60EC1), needs PQ_ECU_ACC
+  PQ_PLA = 8192  # angle steering through PLA_1 0x3D4 instead of HCA torque
 
 
 class VolkswagenFlags(IntFlag):
@@ -242,6 +246,9 @@ class VolkswagenFlags(IntFlag):
   # StarPinguPilot
   PQ_CC_ONLY = 1024  # StarPinguPilot: plain cruise control, no ACC radar. Fork-only: keep clear of upstream values
   NO_EXT_CAN = 512  # No extended CAN, everything on bus 1
+  PQ_ECU_ACC = 2048  # StarPinguPilot: see VolkswagenSafetyFlags.PQ_ECU_ACC
+  PQ_FULL_ACC = 4096  # StarPinguPilot: see VolkswagenSafetyFlags.PQ_FULL_ACC
+  PQ_PLA = 8192  # StarPinguPilot: see VolkswagenSafetyFlags.PQ_PLA
 
 
 @dataclass

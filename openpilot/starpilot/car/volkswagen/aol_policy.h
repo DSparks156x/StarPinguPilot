@@ -15,10 +15,15 @@ inline bool volkswagen_meb_aol_param(uint16_t param) {
 }
 inline constexpr AolSafetyProfile VOLKSWAGEN_MEB_AOL_PROFILE{34U, volkswagen_meb_aol_param, true};
 
-// Upstream Sharan words 8/9. StarPinguPilot: PQ stock cruise, the AOL word is FLAG_VOLKSWAGEN_PQ_AOL; other bits carry
-// PQ options (bus, HCA rates, camera lights). Never with openpilot longitudinal.
+// Upstream Sharan words 8/9. StarPinguPilot: the AOL word is FLAG_VOLKSWAGEN_PQ_AOL 1024; other bits carry PQ options
+// (bus, HCA rates, camera lights, Audi TT PLA 8192). Openpilot longitudinal (LONG_CONTROL 1) only as the Audi TT ECU ACC
+// (1 | PQ_ECU_ACC 2048 [| PQ_FULL_ACC 4096]), mirroring vw_pq_aol_config_invalid / vw_pq_ecu_acc_config_invalid.
 inline bool volkswagen_pq_aol_param(uint16_t param) {
-  return (param == 8U) || (param == 9U) || (((param & 1024U) != 0U) && ((param & 1U) == 0U));
+  const bool long_control = (param & 1U) != 0U;
+  const bool ecu_acc = (param & 2048U) != 0U;
+  const bool full_acc = (param & 4096U) != 0U;
+  return (param == 8U) || (param == 9U) ||
+         (((param & 1024U) != 0U) && (long_control == ecu_acc) && (!full_acc || ecu_acc));
 }
 inline constexpr AolSafetyProfile VOLKSWAGEN_PQ_AOL_PROFILE{21U, volkswagen_pq_aol_param, true};
 

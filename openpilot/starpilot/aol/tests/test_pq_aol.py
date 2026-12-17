@@ -289,3 +289,28 @@ def test_neutral_main_without_heartbeat_expires_without_latent_grant():
   assert not n.s.safety_tx_hook(n.steer())
   assert n.feed(main=False) == 0
   assert n.feed() == 1
+
+
+@pytest.mark.parametrize('alpha', (False, True))
+def test_sharan_profile_ignores_audi_tt_modes(alpha):
+  # StarPinguPilot: the TT PLA / ECU ACC modes (pq_modes.py) never widen the upstream Sharan words 8/9.
+  from opendbc.car.volkswagen.pq_aol import WORDS, pingu_qualified, word_supported
+  from opendbc.car.volkswagen.values import VolkswagenFlags, VolkswagenSafetyFlags
+  cp = cp_for(alpha)
+  p = policy_for(cp)
+  cp.alternativeExperience |= p.alternative_experience_addition
+  cp.safetyConfigs[-1].safetyParam |= p.safety_param_addition
+  assert qualified(cp, marked_only=True) and not pingu_qualified(cp)
+  assert WORDS == {8, 9}
+  for flag, word in ((VolkswagenFlags.PQ_ECU_ACC, VolkswagenSafetyFlags.PQ_ECU_ACC),
+                     (VolkswagenFlags.PQ_PLA, VolkswagenSafetyFlags.PQ_PLA)):
+    mutated = cp_for(alpha)
+    mutated.alternativeExperience |= p.alternative_experience_addition
+    mutated.safetyConfigs[-1].safetyParam |= p.safety_param_addition
+    mutated.flags |= int(flag)
+    assert not qualified(mutated, marked_only=True)
+    assert not word_supported((8 | int(alpha)) | int(word))
+    mutated = cp_for(alpha)
+    mutated.alternativeExperience |= p.alternative_experience_addition
+    mutated.safetyConfigs[-1].safetyParam |= p.safety_param_addition | int(word)
+    assert not qualified(mutated, marked_only=True)

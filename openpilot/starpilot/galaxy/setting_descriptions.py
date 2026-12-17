@@ -132,7 +132,8 @@ DESCRIPTIONS = {
   'TruckTuning': 'Softens small acceleration requests, reduces grade correction and smooths light braking on supported GM trucks.',
   'EVTuning': 'Selects EV acceleration curves for inherited acceleration presets.',
   # StarPinguPilot: Volkswagen PQ
-  'VolkswagenHCAMode': 'Chooses the HCA status sent to the power steering while StarPilot steers.',
+  'VolkswagenHCAMode': 'Chooses how StarPilot steers: HCA 5 or HCA 7 torque, or PLA angle steering on a patched Audi TT EPS.',
+  'VolkswagenPqLongMode': 'Chooses the Audi TT cruise: stock cruise control, openpilot through the ACC-coded engine ECU, or full ACC with ABS braking.',
   'VolkswagenHCADeltaRateUp': 'Sets how quickly steering torque may rise, in HCA counts per frame.',
   'VolkswagenHCADeltaRateDown': 'Sets how quickly steering torque may fall, in HCA counts per frame.',
   'VolkswagenHCAZeroTorque': 'Keeps HCA active at exactly zero steering torque instead of handing the rack back to its own centering.',

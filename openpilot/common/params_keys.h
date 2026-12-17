@@ -463,6 +463,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"VolkswagenHCAMode", {PERSISTENT, INT, "1"}},
     {"VolkswagenHCAZeroTorque", {PERSISTENT, INT, "0"}},
     {"VolkswagenLightdMode", {PERSISTENT, INT, "0"}},
+    {"VolkswagenPqLongMode", {PERSISTENT, INT, "0"}},
     {"PingulinkEnable", {PERSISTENT, BOOL, "0"}},
     {"PingulinkUrl", {PERSISTENT, STRING}},
     {"PingulinkToken", {PERSISTENT | DONT_LOG, STRING}},

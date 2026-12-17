@@ -3,7 +3,7 @@ from opendbc.can import CANParser
 from opendbc.car import Bus, structs
 from opendbc.car.interfaces import CarStateBase
 from opendbc.car.common.conversions import Conversions as CV
-from opendbc.car.volkswagen import fla
+from opendbc.car.volkswagen import fla, pq_acc, pq_pla
 from opendbc.car.volkswagen.stock_aol import qualified as stock_mqb_qualified
 from opendbc.car.volkswagen.long_aol import qualified as long_mqb_qualified
 from opendbc.car.volkswagen.values import DBC, CanBus, NetworkLocation, TransmissionType, GearShifter, \
@@ -31,6 +31,9 @@ class CarState(CarStateBase):
     self.travel_assist_available = False
     self.curvature_meas = 0.
     self.light_state: fla.CarLights | None = None  # StarPinguPilot: TT only, see update_pq
+    # StarPinguPilot: Audi TT PLA steering / ECU ACC, see pq_modes.py
+    self.pq_pla = pq_pla.PlaCarState(CP) if CP.flags & VolkswagenFlags.PQ_PLA else None
+    self.pq_acc = pq_acc.AccCarState(CP) if CP.flags & VolkswagenFlags.PQ_ECU_ACC else None
     self.fla_command = (fla.LIGHT_INVALID, fla.HBA_OFF)  # StarPinguPilot: set by card from lightd
     self.mqb_non_drive_selector_ns = 0
     self.mqb_selector_transition_ns = 0
@@ -287,6 +290,12 @@ class CarState(CarStateBase):
         lightSensorBucket=int(round(pt_cp.vl["Gate_Komf_2"]["GK2_Helligkeit"] / 714.286)),
         lightSensorFault=bool(pt_cp.vl["Gate_Komf_2"]["GK2_LS_def"]),
       )
+
+    # StarPinguPilot: Audi TT PLA steering / ECU ACC
+    if self.pq_pla is not None:
+      self.pq_pla.update(pt_cp, ret)
+    if self.pq_acc is not None:
+      self.pq_acc.update(pt_cp, ret)
 
     self.frame += 1
     return ret

@@ -1440,6 +1440,8 @@ class SelfdriveD:
       alerts.append(notification)
     if not recovery.monitor.visible(now_ns):
       clear_event_types.add(RADAR_RECOVERY_EVENT)
+    from openpilot.starpilot.car.volkswagen.ecu_acc_alerts import ecu_acc_alerts  # StarPinguPilot: Audi TT ECU ACC
+    alerts.extend(ecu_acc_alerts(self.CP, self.sm, self.is_metric))
     # A cold/unarmed fault classification is not a pause of expected steering.
     # Qualified availability retention already carries both fields even while
     # ordinary cruise is disabled; this only selects its presentation.

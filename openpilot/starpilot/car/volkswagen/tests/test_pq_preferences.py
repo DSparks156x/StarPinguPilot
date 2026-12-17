@@ -94,6 +94,31 @@ class TestPqPreferences(unittest.TestCase):
       _, data, _ = pqcan.create_steering_control(packer, 0, 0, enabled, 7)
       self.assertEqual((data[1] >> 4) & 0xF, status)
 
+  def test_tt_modes_latched_at_startup(self):
+    from opendbc.car import structs
+    from opendbc.car.volkswagen.values import VolkswagenFlags, VolkswagenSafetyFlags
+    self.raw("SafeMode", b"0")
+    self.raw("VolkswagenHCAMode", str(hca_tuning.STEER_MODE_PLA).encode())
+    self.raw("VolkswagenPqLongMode", b"2")
+    cp, added = self.startup_param(CAR.AUDI_TT_MK2)
+    tt_bits = VolkswagenSafetyFlags.LONG_CONTROL | VolkswagenSafetyFlags.PQ_ECU_ACC | VolkswagenSafetyFlags.PQ_FULL_ACC | \
+              VolkswagenSafetyFlags.PQ_PLA
+    self.assertEqual(added & tt_bits, tt_bits)
+    self.assertEqual(cp.steerControlType, structs.CarParams.SteerControlType.angle)
+    self.assertTrue(cp.openpilotLongitudinalControl)
+    self.assertTrue(cp.flags & VolkswagenFlags.PQ_FULL_ACC)
+
+  def test_safe_mode_keeps_cruise_mode_but_not_pla(self):
+    from opendbc.car.volkswagen.values import VolkswagenSafetyFlags
+    self.raw("SafeMode", b"1")
+    self.raw("VolkswagenHCAMode", str(hca_tuning.STEER_MODE_PLA).encode())
+    self.raw("VolkswagenPqLongMode", b"1")
+    cp, added = self.startup_param(CAR.AUDI_TT_MK2)
+    # coded ACC has no cruise of its own: Safe Mode must keep the ECU ACC selection, but steers with HCA
+    self.assertTrue(added & VolkswagenSafetyFlags.PQ_ECU_ACC)
+    self.assertFalse(added & VolkswagenSafetyFlags.PQ_PLA)
+    self.assertTrue(cp.openpilotLongitudinalControl)
+
   def test_garbage_values_fall_back(self):
     self.raw("SafeMode", b"0")
     self.raw("VolkswagenHCAMode", b"x")

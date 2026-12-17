@@ -20,8 +20,12 @@
 
 #include "opendbc/safety/modes/volkswagen_pq_aol.h"
 
+#include "opendbc/safety/modes/volkswagen_pq_pla.h"      // StarPinguPilot: Audi TT PLA angle steering
+#include "opendbc/safety/modes/volkswagen_pq_ecu_acc.h"  // StarPinguPilot: Audi TT ECU ACC / Full ACC
+
 static uint32_t volkswagen_pq_get_checksum(const CANPacket_t *msg) {
-  return (uint32_t)msg->data[(msg->addr == MSG_MOTOR_5) ? 7 : 0];
+  // StarPinguPilot: Lenkwinkel_1.LW1_CRC is in byte 7
+  return (uint32_t)msg->data[((msg->addr == MSG_MOTOR_5) || (msg->addr == MSG_LENKWINKEL_1)) ? 7 : 0];
 }
 
 static uint8_t volkswagen_pq_get_counter(const CANPacket_t *msg) {
@@ -33,11 +37,20 @@ static uint8_t volkswagen_pq_get_counter(const CANPacket_t *msg) {
   if (msg->addr == MSG_GRA_NEU) {
     counter = (uint8_t)(msg->data[2] & 0xF0U) >> 4;
   }
+  // StarPinguPilot: Lenkwinkel_1.LW1_Zaehler (PLA measured angle)
+  if (msg->addr == MSG_LENKWINKEL_1) {
+    counter = (uint8_t)(msg->data[5] & 0xF0U) >> 4;
+  }
 
   return counter;
 }
 
 static uint32_t volkswagen_pq_compute_checksum(const CANPacket_t *msg) {
+  // StarPinguPilot: Lenkwinkel_1.LW1_CRC (K-matrix PQ35/46 ACAN): one's complement of the 8 bit sum of bytes 0-3 and 5
+  if (msg->addr == MSG_LENKWINKEL_1) {
+    uint32_t sum = (uint32_t)msg->data[0] + msg->data[1] + msg->data[2] + msg->data[3] + msg->data[5];
+    return (~sum) & 0xFFU;
+  }
   int len = GET_LEN(msg);
   uint8_t checksum = 0U;
   int checksum_byte = (msg->addr == MSG_MOTOR_5) ? 7 : 0;
@@ -83,6 +96,43 @@ static int volkswagen_pq_hca_rate(uint16_t param, uint16_t shift, int stock_rate
   SAFETY_UNUSED(shift);
 #endif
   return rate;
+}
+
+// StarPinguPilot: the Audi TT modes add TX messages (PLA_1, EPB_1) and an RX check (Lenkwinkel_1) to the selected config
+static safety_config volkswagen_pq_extend_config(safety_config base) {
+  static CanMsg tx_msgs[12];
+  static RxCheck rx_checks[MAX_RX_CHECKS];
+  safety_config ret = base;
+
+  if (vw_pq_pla_enabled || vw_pq_full_acc_enabled) {
+    int tx_len = 0;
+    for (int i = 0; (i < base.tx_msgs_len) && (tx_len < 10); i++) {
+      tx_msgs[tx_len] = base.tx_msgs[i];
+      tx_len++;
+    }
+    if (vw_pq_pla_enabled) {
+      tx_msgs[tx_len] = (CanMsg){MSG_PLA_1, volkswagen_pq_bus, 8, .check_relay = true};
+      tx_len++;
+    }
+    if (vw_pq_full_acc_enabled) {
+      tx_msgs[tx_len] = (CanMsg){MSG_EPB_1, volkswagen_pq_bus, 8, .check_relay = true};
+      tx_len++;
+    }
+    ret.tx_msgs = tx_msgs;
+    ret.tx_msgs_len = tx_len;
+  }
+
+  if (vw_pq_pla_enabled && (base.rx_checks_len < (int)MAX_RX_CHECKS)) {
+    for (int i = 0; i < base.rx_checks_len; i++) {
+      rx_checks[i] = base.rx_checks[i];
+    }
+    // Lenkwinkel_1 10 ms, LW1_CRC + LW1_Zaehler (see volkswagen_pq_compute_checksum)
+    rx_checks[base.rx_checks_len] = (RxCheck){.msg = {{MSG_LENKWINKEL_1, volkswagen_pq_bus, 8, 100U, .max_counter = 15U,
+                                                       .ignore_quality_flag = true}, { 0 }, { 0 }}};
+    ret.rx_checks = rx_checks;
+    ret.rx_checks_len = base.rx_checks_len + 1;
+  }
+  return ret;
 }
 
 static safety_config volkswagen_pq_init(uint16_t param) {
@@ -178,6 +228,8 @@ static safety_config volkswagen_pq_init(uint16_t param) {
   volkswagen_pq_max_rate_down = volkswagen_pq_hca_rate(param, VOLKSWAGEN_PQ_RATE_DOWN_SHIFT, VOLKSWAGEN_PQ_STOCK_RATE_DOWN);
 
   vw_pq_aol_init(param);  // StarPinguPilot
+  vw_pq_pla_init(param);  // StarPinguPilot
+  vw_pq_ecu_acc_init(param);  // StarPinguPilot
 
   safety_config ret;
   if ((volkswagen_pq_bus == 1U) && GET_FLAG(param, FLAG_VOLKSWAGEN_PQ_LIGHT_TX)) {
@@ -190,11 +242,12 @@ static safety_config volkswagen_pq_init(uint16_t param) {
     ret = volkswagen_longitudinal ? BUILD_SAFETY_CFG(volkswagen_pq_rx_checks, VOLKSWAGEN_PQ_LONG_TX_MSGS) : \
                                     BUILD_SAFETY_CFG(volkswagen_pq_rx_checks, VOLKSWAGEN_PQ_STOCK_TX_MSGS);
   }
+  ret = volkswagen_pq_extend_config(ret);  // StarPinguPilot
   // StarPinguPilot: our PQ_AOL word owns its own config check; otherwise upstream's rule for the Sharan words 8/9
   // (exact words, since bits 3-8 carry the pingu HCA rates).
   const bool aol_config_invalid = GET_FLAG(param, FLAG_VOLKSWAGEN_PQ_AOL) ? vw_pq_aol_config_invalid(param) :
     ((((unsigned int)alternative_experience == 32U) || ((param & ~1U) == 8U)) && !pq_aol_enabled);
-  if (aol_config_invalid) {
+  if (aol_config_invalid || vw_pq_ecu_acc_config_invalid(param)) {
     ret.tx_msgs = NULL;
     ret.tx_msgs_len = 0;
   }
@@ -207,6 +260,7 @@ static void volkswagen_pq_rx_hook(const CANPacket_t *msg) {
   if (msg_matches(msg, MSG_BREMSE_1, volkswagen_pq_bus)) {
     int speed = ((msg->data[2] & 0xFEU) >> 1) | (msg->data[3] << 7);
     vehicle_moving = speed > 0;
+    UPDATE_VEHICLE_SPEED(speed * 0.01 * KPH_TO_MS);  // StarPinguPilot: PLA angle limits (0.01 km/h)
   }
 
   // Update driver input torque samples
@@ -273,6 +327,8 @@ static void volkswagen_pq_rx_hook(const CANPacket_t *msg) {
   }
 
   vw_pq_aol_rx(msg, volkswagen_pq_bus);  // StarPinguPilot
+  vw_pq_pla_rx(msg, volkswagen_pq_bus);  // StarPinguPilot
+  vw_pq_ecu_acc_rx(msg, volkswagen_pq_bus);  // StarPinguPilot
   pq_aol_rx(msg);
 }
 
@@ -349,6 +405,9 @@ static bool volkswagen_pq_tx_hook(const CANPacket_t *msg) {
       tx = false;
     }
   }
+
+  // StarPinguPilot: Audi TT PLA / ECU ACC rules
+  tx = tx && vw_pq_pla_tx_allowed(msg) && vw_pq_ecu_acc_tx_allowed(msg);
 
   pq_aol_tx_commit(msg, tx && !relay_malfunction);
   return tx;

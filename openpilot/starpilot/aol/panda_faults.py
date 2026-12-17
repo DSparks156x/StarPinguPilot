@@ -13,15 +13,19 @@ TT_UNWIRED_BUS_IRQ_MASK = (1 << 2) | (1 << 3) | (1 << 4)  # interruptRateCan1/2/
 def _volkswagen_tt_mask(cp):
   """StarPinguPilot: the Audi TT Mk2 has only powertrain CAN (bus 1). CAN0 and CAN2 do not exist on the car, the open
   transceivers log millions of stuff errors, and the panda latches the CAN interrupt-rate diagnostics from boot on
-  every drive (StarPilot 6 ignored them). Only those three, only for the exact TT bus-1 stock-cruise profile."""
+  every drive (StarPilot 6 ignored them). Only those three, only for the exact TT bus-1 profile: stock cruise, or
+  openpilot long through the TT ECU ACC (same bus, same unwired transceivers)."""
   from opendbc.car import structs
   from opendbc.car.volkswagen.values import CAR, VolkswagenFlags, VolkswagenSafetyFlags
+  ecu_acc = bool(int(cp.flags) & int(VolkswagenFlags.PQ_ECU_ACC))
   if (cp.carFingerprint != CAR.AUDI_TT_MK2 or not int(cp.flags) & int(VolkswagenFlags.NO_EXT_CAN) or
-      cp.openpilotLongitudinalControl or len(cp.safetyConfigs) != 1):
+      bool(cp.openpilotLongitudinalControl) != ecu_acc or len(cp.safetyConfigs) != 1):
     return 0
   config = cp.safetyConfigs[0]
+  long_word = int(VolkswagenSafetyFlags.LONG_CONTROL | VolkswagenSafetyFlags.PQ_ECU_ACC)
   if (config.safetyModel != structs.CarParams.SafetyModel.volkswagenPq or
-      not int(config.safetyParam) & int(VolkswagenSafetyFlags.PQ_NO_EXT_CAN)):
+      not int(config.safetyParam) & int(VolkswagenSafetyFlags.PQ_NO_EXT_CAN) or
+      (int(config.safetyParam) & long_word) != (long_word if ecu_acc else 0)):
     return 0
   return TT_UNWIRED_BUS_IRQ_MASK
 

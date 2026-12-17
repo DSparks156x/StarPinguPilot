@@ -7,6 +7,9 @@
 # VolkswagenHCAMode param index -> HCA_1.HCA_Status sent while steering
 HCA_MODES = (5, 7)
 DEFAULT_HCA_MODE = 1
+# StarPinguPilot: index 2 selects PLA angle steering instead of HCA (Audi TT only, latched at car start, see pq_modes.py)
+STEER_MODE_PLA = 2
+STEER_MODE_LABELS = tuple(f"HCA {status}" for status in HCA_MODES) + ("PLA",)
 
 # VolkswagenHCAZeroTorque param index -> keep HCA_Status active while steering with exactly zero torque.
 # 0 (stock): drop to HCA 3 at zero, so the EPS returns to its own centering for that frame.
@@ -20,7 +23,7 @@ HCA_DELTA_RATES = (10, 30, 50, 150, 300)
 
 # Settings UI: param -> (title, option labels), param value = option index
 HCA_SETTINGS = {
-  "VolkswagenHCAMode": ("HCA Mode", tuple(f"HCA {status}" for status in HCA_MODES)),
+  "VolkswagenHCAMode": ("Steering Mode", STEER_MODE_LABELS),
   "VolkswagenHCADeltaRateUp": ("HCA Rate Up", tuple(str(rate) for rate in HCA_DELTA_RATES)),
   "VolkswagenHCADeltaRateDown": ("HCA Rate Down", tuple(str(rate) for rate in HCA_DELTA_RATES)),
   "VolkswagenHCAZeroTorque": ("HCA At Zero Torque", HCA_ZERO_TORQUE),

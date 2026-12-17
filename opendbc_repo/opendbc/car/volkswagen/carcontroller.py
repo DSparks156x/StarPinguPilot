@@ -5,7 +5,7 @@ from opendbc.car import Bus, DT_CTRL, structs
 from opendbc.car.lateral import apply_driver_steer_torque_limits
 from opendbc.car.common.conversions import Conversions as CV
 from opendbc.car.interfaces import CarControllerBase
-from opendbc.car.volkswagen import fla, hca_tuning, mebcan, mlbcan, mqbcan, pqcan
+from opendbc.car.volkswagen import fla, hca_tuning, mebcan, mlbcan, mqbcan, pq_acc, pq_pla, pqcan
 from opendbc.car.volkswagen.stock_aol import qualified as stock_aol_qualified
 from opendbc.car.volkswagen.long_aol import qualified as long_aol_qualified
 from opendbc.car.volkswagen.values import CanBus, CarControllerParams, VolkswagenFlags
@@ -74,6 +74,10 @@ class CarController(CarControllerBase):
     self.fla_tx = bool(CP.flags & VolkswagenFlags.PQ and CP.safetyConfigs[-1].safetyParam & fla.PQ_LIGHT_TX)
     # StarPinguPilot: live HCA mode/rate selection, set by openpilot.starpilot.controller_extensions
     self.pq_hca_input = None
+    # StarPinguPilot: Audi TT PLA steering / ECU ACC, latched at car start (pq_modes.py)
+    self.pq_pla = pq_pla.PlaController(CP, self.CCP) if CP.flags & VolkswagenFlags.PQ_PLA else None
+    self.pq_acc = pq_acc.AccController(CP, self.CCP) if CP.flags & VolkswagenFlags.PQ_ECU_ACC else None
+    self.apply_angle_last = 0.
 
   def update(self, CC, CS, now_nanos):
     _projection = self.learning_projection_observer
@@ -90,7 +94,12 @@ class CarController(CarControllerBase):
 
     if self.frame % self.CCP.STEER_STEP == 0:
       apply_torque = 0
-      if self.CP.flags & VolkswagenFlags.MEB:
+      if self.pq_pla is not None:
+        # StarPinguPilot: PLA_1 angle steering; also keeps HCA_1 streaming idle (torques add in the EPS)
+        pla_sends, self.apply_angle_last = self.pq_pla.update(self.packer_pt, self.CAN.pt, CC, CS, self.frame)
+        can_sends.extend(pla_sends)
+
+      elif self.CP.flags & VolkswagenFlags.MEB:
         # Logic to avoid HCA refused state:
         #   * steering power as counter and near zero before OP lane assist deactivation
         # MEB rack can be used continuously without time limits
@@ -163,7 +172,12 @@ class CarController(CarControllerBase):
 
     # **** Acceleration Controls ******************************************** #
 
-    if self.CP.openpilotLongitudinalControl:
+    if self.pq_acc is not None:
+      # StarPinguPilot: ACC_System streamed always (ECU timeout, no cruise fallback), EPB_1 in Full ACC
+      acc_sends, self.accel_last = self.pq_acc.update(self.packer_pt, self.CAN.pt, CC, CS, self.frame)
+      can_sends.extend(acc_sends)
+
+    elif self.CP.openpilotLongitudinalControl:
       if self.frame % self.CCP.ACC_CONTROL_STEP == 0:
         if self.CP.flags & VolkswagenFlags.MEB:
           accel = float(np.clip(actuators.accel, self.CCP.ACCEL_MIN, min(ACCEL_MAX_TAKEOFF, 3.0)))
@@ -205,7 +219,7 @@ class CarController(CarControllerBase):
     if hud_control.leadDistanceBars != self.lead_distance_bars_last:
       self.distance_bar_frame = self.frame
 
-    if self.frame % self.CCP.ACC_HUD_STEP == 0 and self.CP.openpilotLongitudinalControl:
+    if self.frame % self.CCP.ACC_HUD_STEP == 0 and self.CP.openpilotLongitudinalControl and self.pq_acc is None:
       if self.CP.flags & VolkswagenFlags.MEB:
         fcw_alert = hud_control.visualAlert == VisualAlert.fcw
         show_distance_bars = self.frame - self.distance_bar_frame < 400
@@ -247,6 +261,8 @@ class CarController(CarControllerBase):
     new_actuators.torque = self.apply_torque_last / self.CCP.STEER_MAX
     new_actuators.torqueOutputCan = self.apply_torque_last
     new_actuators.curvature = self.apply_curvature_last
+    if self.pq_pla is not None:
+      new_actuators.steeringAngleDeg = self.apply_angle_last
     new_actuators.accel = self.accel_last
 
     self.lead_distance_bars_last = hud_control.leadDistanceBars

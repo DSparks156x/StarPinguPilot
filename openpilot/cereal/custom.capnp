@@ -238,6 +238,11 @@ struct StarPilotCarState @0xf35cc4560bbf6ec2 {
   lightSensorBucket @49 :UInt8;  # G397 ambient code 0..7 (GK2_Helligkeit), 255 = not available
   lightSensorFault @50 :Bool;
 
+  # StarPinguPilot: Audi TT PLA steering / ECU ACC, see openpilot/starpilot/car/volkswagen/TT_PLA_ACC_DESIGN.md
+  pqPlaState @51 :UInt8;  # Lenkhilfe_2.LH2_StatEPS_PLA (0 off, 9 ready, 8 armed, 4 pre-active, 6 active, 10 aborted, 3 rejected, 2 fault), 255 = not PLA
+  pqPlaAbort @52 :UInt8;  # LH2_PLA_Abbr (state 10) or LH2_PLA_Err (state 3)
+  pqAccState @53 :UInt8;  # opendbc pq_acc.STATE_*: 0 off/not ECU ACC, 1 active, 2 brake now (Mode A), 3 hand-back below min speed soon (Mode A), 4 holding at a stop (Full ACC), 5 hold lost / rolling while held (Full ACC)
+
   # StarPinguPilot: camera auto headlights + high beam assist, see openpilot/starpilot/system/lightd/DESIGN.md.
   # Published by lightd as its own Event (starpilotLightState), only nested here because every reserved slot is taken.
   struct LightState {
