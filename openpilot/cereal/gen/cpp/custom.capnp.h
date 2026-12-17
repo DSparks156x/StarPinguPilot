@@ -677,7 +677,7 @@ struct StarPilotCarState {
   struct FeedbackPublication;
 
   struct _capnpPrivate {
-    CAPNP_DECLARE_STRUCT_HEADER(f35cc4560bbf6ec2, 3, 7)
+    CAPNP_DECLARE_STRUCT_HEADER(f35cc4560bbf6ec2, 4, 7)
     #if !CAPNP_LITE
     static constexpr ::capnp::_::RawBrandedSchema const* brand() { return &schema->defaultBrand; }
     #endif  // !CAPNP_LITE
@@ -3716,6 +3716,12 @@ public:
 
   inline bool getLightSensorFault() const;
 
+  inline  ::uint8_t getPqPlaState() const;
+
+  inline  ::uint8_t getPqPlaAbort() const;
+
+  inline  ::uint8_t getPqAccState() const;
+
 private:
   ::capnp::_::StructReader _reader;
   template <typename, ::capnp::Kind>
@@ -3924,6 +3930,15 @@ public:
 
   inline bool getLightSensorFault();
   inline void setLightSensorFault(bool value);
+
+  inline  ::uint8_t getPqPlaState();
+  inline void setPqPlaState( ::uint8_t value);
+
+  inline  ::uint8_t getPqPlaAbort();
+  inline void setPqPlaAbort( ::uint8_t value);
+
+  inline  ::uint8_t getPqAccState();
+  inline void setPqAccState( ::uint8_t value);
 
 private:
   ::capnp::_::StructBuilder _builder;
@@ -19274,6 +19289,48 @@ inline bool StarPilotCarState::Builder::getLightSensorFault() {
 inline void StarPilotCarState::Builder::setLightSensorFault(bool value) {
   _builder.setDataField<bool>(
       ::capnp::bounded<100>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::Reader::getPqPlaState() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<14>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::Builder::getPqPlaState() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<14>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Builder::setPqPlaState( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<14>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::Reader::getPqPlaAbort() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<15>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::Builder::getPqPlaAbort() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<15>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Builder::setPqPlaAbort( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<15>() * ::capnp::ELEMENTS, value);
+}
+
+inline  ::uint8_t StarPilotCarState::Reader::getPqAccState() const {
+  return _reader.getDataField< ::uint8_t>(
+      ::capnp::bounded<24>() * ::capnp::ELEMENTS);
+}
+
+inline  ::uint8_t StarPilotCarState::Builder::getPqAccState() {
+  return _builder.getDataField< ::uint8_t>(
+      ::capnp::bounded<24>() * ::capnp::ELEMENTS);
+}
+inline void StarPilotCarState::Builder::setPqAccState( ::uint8_t value) {
+  _builder.setDataField< ::uint8_t>(
+      ::capnp::bounded<24>() * ::capnp::ELEMENTS, value);
 }
 
 inline  ::uint8_t StarPilotCarState::LightState::Reader::getMode() const {
