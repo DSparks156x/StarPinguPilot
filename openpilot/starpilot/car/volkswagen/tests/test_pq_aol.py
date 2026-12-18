@@ -1,5 +1,6 @@
 # StarPinguPilot: PQ always-on lateral qualification and safety word (car side of safety/modes/volkswagen_pq_aol.h).
 from opendbc.car import structs
+from types import SimpleNamespace
 from opendbc.car.volkswagen.interface import CarInterface
 import pytest
 
@@ -253,6 +254,106 @@ def test_ecu_acc_engagement_arms_a_switch_on_at_startup():
   assert owner.allowed_latch
   _tick(owner, True, 12)
   assert owner.allowed_latch
+
+
+@pytest.mark.parametrize('steer_mode', (1, hca_tuning.STEER_MODE_PLA))
+@pytest.mark.parametrize('speed', (0., 1., 5.5, 6.))
+@pytest.mark.parametrize('was_engaged', (False, True))
+def test_ecu_acc_cruise_minimum_preserves_only_armed_lateral(steer_mode, speed, was_engaged):
+  from openpilot.cereal import log
+  from openpilot.selfdrive.car.car_events import CarEvents
+  from openpilot.selfdrive.selfdrived.state import StateMachine
+  from openpilot.starpilot.aol.runtime import decide_axes
+  from openpilot.starpilot.nostalgia import aol_no_entry
+
+  CP = tt_cp(steer_mode=steer_mode, long_mode=pq_modes.LONG_ECU_ACC)
+  state = structs.CarState(canValid=True, vEgo=speed, vEgoRaw=speed, standstill=speed == 0.,
+                           gearShifter=structs.CarState.GearShifter.drive)
+  state.cruiseState.available = True
+  cc = structs.CarControl(enabled=was_engaged)
+  events = CarEvents(CP).update(state, state, cc)
+  events.add(log.OnroadEvent.EventName.buttonEnable)
+  assert log.OnroadEvent.EventName.belowEngageSpeed in events.names
+
+  ordinary = StateMachine()
+  if was_engaged:
+    ordinary.state = log.SelfdriveState.OpenpilotState.enabled
+  enabled, active = ordinary.update(events)
+  # Below the cruise floor, an existing long engagement ends immediately and a
+  # fresh Set cannot engage. The 0.5 m/s admission margin only blocks fresh Set.
+  if speed < CP.minEnableSpeed or not was_engaged:
+    assert not enabled and not active
+  else:
+    assert enabled and active
+
+  intent = SimpleNamespace(allowedLatch=True, lateralArmed=True, pauseLateral=False, pauseLongitudinal=False)
+  native = SimpleNamespace(requestedLateral=True, requestedLongitudinal=False,
+                           lateralAllowed=True, longitudinalAllowed=False)
+  no_entry = aol_no_entry(events.names, state, paddle_only_cancel=False,
+                         allow_below_engage_speed=aol.below_engage_lateral_allowed(CP, state, intent))
+  decision = decide_axes(standard_lateral=active, standard_longitudinal=enabled, intent=intent, native=native,
+                         car_state=state, initialized=True, model_ready=True, no_entry=no_entry,
+                         immediate_disable=aol.lateral_immediate_disable(CP, state, intent, events.to_msg()),
+                         dm_lockout=False, pause_brake_mps=0., lateral_inhibit=aol.lateral_output_inhibited(CP, state))
+  assert decision.lateral_active
+  if speed < CP.minEnableSpeed or not was_engaged:
+    assert not decision.desired_longitudinal and not decision.longitudinal_active
+  intent.allowedLatch = False
+  assert not aol.below_engage_lateral_allowed(CP, state, intent)
+
+
+@pytest.mark.parametrize('mutation', ('unmarked', 'mismatched', 'stock', 'full', 'invalid_can',
+                                      'can_timeout', 'main_off', 'eps_temporary', 'eps_permanent', 'reverse'))
+def test_ecu_acc_cruise_minimum_exception_keeps_profile_and_state_checks(mutation):
+  CP = tt_cp(steer_mode=hca_tuning.STEER_MODE_PLA, long_mode=pq_modes.LONG_ECU_ACC)
+  state = structs.CarState(canValid=True, vEgo=1., gearShifter=structs.CarState.GearShifter.drive)
+  state.cruiseState.available = True
+  intent = SimpleNamespace(allowedLatch=True, lateralArmed=True, pauseLateral=False)
+  if mutation == 'unmarked':
+    CP.alternativeExperience = 0
+  elif mutation == 'mismatched':
+    CP.safetyConfigs[-1].safetyParam &= ~int(VolkswagenSafetyFlags.PQ_ECU_ACC)
+  elif mutation in ('stock', 'full'):
+    CP = tt_cp(steer_mode=hca_tuning.STEER_MODE_PLA,
+               long_mode=pq_modes.LONG_STOCK_CC if mutation == 'stock' else pq_modes.LONG_FULL_ACC)
+  elif mutation == 'invalid_can':
+    state.canValid = False
+  elif mutation == 'can_timeout':
+    state.canTimeout = True
+  elif mutation == 'main_off':
+    state.cruiseState.available = False
+  elif mutation == 'eps_temporary':
+    state.steerFaultTemporary = True
+  elif mutation == 'eps_permanent':
+    state.steerFaultPermanent = True
+  elif mutation == 'reverse':
+    state.gearShifter = structs.CarState.GearShifter.reverse
+  assert not aol.below_engage_lateral_allowed(CP, state, intent)
+  assert not aol.longitudinal_speed_event(CP, state)
+
+
+def test_ecu_acc_speed_exception_keeps_other_faults_and_paused_intent():
+  from openpilot.cereal import log
+  from openpilot.selfdrive.selfdrived.events import Events
+  CP = tt_cp(long_mode=pq_modes.LONG_ECU_ACC)
+  state = structs.CarState(canValid=True, vEgo=1., gearShifter=structs.CarState.GearShifter.drive)
+  state.cruiseState.available = True
+  intent = SimpleNamespace(allowedLatch=True, lateralArmed=True, pauseLateral=False)
+  events = Events()
+  events.add(log.OnroadEvent.EventName.speedTooLow)
+  assert not aol.lateral_immediate_disable(CP, state, intent, events.to_msg())
+  intent.pauseLateral = True
+  assert not aol.below_engage_lateral_allowed(CP, state, intent)
+  assert aol.lateral_immediate_disable(CP, state, intent, events.to_msg())
+  intent.pauseLateral = False
+  intent.lateralArmed = False
+  assert not aol.below_engage_lateral_allowed(CP, state, intent)
+  intent.lateralArmed = True
+  events.add(log.OnroadEvent.EventName.steerUnavailable)
+  assert aol.lateral_immediate_disable(CP, state, intent, events.to_msg())
+  state.accFaulted = True
+  assert not aol.longitudinal_speed_event(CP, state)
+  assert not aol.below_engage_lateral_allowed(CP, state, intent)
 
 
 @pytest.mark.parametrize('steer_mode,long_mode', TT_MODES)

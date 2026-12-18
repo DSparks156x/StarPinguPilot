@@ -49,8 +49,19 @@ def temporary_restriction(cp, state):
               state.gearShifter not in (gears.drive, gears.sport, gears.eco, gears.manumatic)))
 
 
+def _independent_cruise_minimum(cp):
+  from opendbc.car.volkswagen.values import VolkswagenFlags
+  return bool((long_qualified(cp, marked_only=True) and
+               cp.transmissionType == structs.CarParams.TransmissionType.manual) or
+              (pingu_pq_qualified(cp, marked_only=True) and cp.flags & VolkswagenFlags.PQ_ECU_ACC and
+               cp.minEnableSpeed > 0))
+
+
 def below_engage_lateral_allowed(cp, state, intent):
-  """A manual cruise minimum does not disarm already armed lateral intent."""
+  """A cruise engagement minimum does not disarm already armed lateral intent."""
+  if pingu_pq_qualified(cp, marked_only=True):
+    return bool(intent is not None and intent.allowedLatch and intent.lateralArmed and not intent.pauseLateral and
+                longitudinal_speed_event(cp, state))
   return bool(long_qualified(cp, marked_only=True) and
     cp.transmissionType == structs.CarParams.TransmissionType.manual and
     state is not None and state.canValid and not state.canTimeout and
@@ -507,8 +518,8 @@ def physical_cancel_lateral_allowed(cp, cs, intent, native, *, settings, previou
 
 
 def longitudinal_speed_event(cp, state):
-  """A manual cruise speed minimum does not revoke eligible independent steering."""
-  return bool(long_qualified(cp, marked_only=True) and cp.transmissionType == structs.CarParams.TransmissionType.manual and
+  """A cruise speed minimum does not revoke eligible independent steering."""
+  return bool(_independent_cruise_minimum(cp) and
               state is not None and state.canValid and not state.canTimeout and state.cruiseState.available and
               not state.steerFaultPermanent and not state.steerFaultTemporary and not state.accFaulted and
               state.gearShifter in (structs.CarState.GearShifter.drive, structs.CarState.GearShifter.sport,

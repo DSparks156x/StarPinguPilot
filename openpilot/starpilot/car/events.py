@@ -1,4 +1,7 @@
 def event_rules(cp) -> dict:
+  if cp.brand == "volkswagen":
+    from openpilot.starpilot.car.volkswagen.ecu_acc_alerts import event_rules as vw_rules
+    return vw_rules(cp)
   if cp.brand == "ford" and cp.openpilotLongitudinalControl and cp.pcmCruise:
     from opendbc.car.ford.values import CAR
     if cp.carFingerprint == CAR.FORD_ESCAPE_MK4_5:

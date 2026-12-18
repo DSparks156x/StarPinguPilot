@@ -7,6 +7,7 @@ States are set by opendbc/car/volkswagen/pq_acc.py (AccController) and published
 from openpilot.cereal import log
 from opendbc.car.structs import car
 from opendbc.car.volkswagen.pq_acc import STATE_BRAKE, STATE_LOW_SPEED, STATE_HOLD_LOST
+from opendbc.car.volkswagen.pq_modes import ECU_ACC_ENTRY_MARGIN, ecu_acc_enabled
 from opendbc.car.volkswagen.values import VolkswagenFlags
 
 EVENT_TYPE = "pqEcuAcc"
@@ -16,6 +17,26 @@ AlertStatus = log.SelfdriveState.AlertStatus
 AlertSize = log.SelfdriveState.AlertSize
 AudibleAlert = log.SelfdriveState.AudibleAlert
 VisualAlert = car.CarControl.HUDControl.VisualAlert
+
+
+def event_rules(cp) -> dict:
+  if not ecu_acc_enabled(cp):
+    return {}
+  from copy import copy
+  from openpilot.selfdrive.selfdrived.events import ET, EVENTS, NoEntryAlert, get_display_speed
+
+  def below_speed(CP, CS, sm, metric, soft_disable_time, personality):
+    speed = get_display_speed(CP.minEnableSpeed + ECU_ACC_ENTRY_MARGIN, metric)
+    return NoEntryAlert(f"Drive above {speed} for cruise", "Cruise Unavailable")
+
+  event = log.OnroadEvent.EventName
+  rules = {event.resumeBlocked: {ET.NO_ENTRY: NoEntryAlert("Press SET for Cruise", "Cruise Unavailable")}}
+  if cp.minEnableSpeed > 0:
+    rules[event.belowEngageSpeed] = {ET.NO_ENTRY: below_speed}
+    canceled = copy(EVENTS[event.speedTooLow][ET.IMMEDIATE_DISABLE])
+    canceled.alert_text_1 = "Cruise Canceled"
+    rules[event.speedTooLow] = {ET.IMMEDIATE_DISABLE: canceled}
+  return rules
 
 
 def _alert(state: int, cp, is_metric: bool):

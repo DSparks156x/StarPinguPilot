@@ -22,6 +22,12 @@ PLA_STEER_ACTUATOR_DELAY = 0.1
 
 # ECU ACC without ABS braking cannot hold a stop: hand back to the driver above walking pace
 ECU_ACC_MIN_ENABLE_SPEED = 20 * CV.KPH_TO_MS
+ECU_ACC_ENTRY_MARGIN = 0.5  # m/s, Volkswagen belowEngageSpeed in car_events.py
+
+
+def ecu_acc_enabled(cp) -> bool:
+  return (cp.brand == "volkswagen" and cp.carFingerprint == CAR.AUDI_TT_MK2 and
+          bool(cp.flags & VolkswagenFlags.PQ_ECU_ACC) and cp.openpilotLongitudinalControl and not cp.pcmCruise)
 
 
 def eligible(cp) -> bool:
