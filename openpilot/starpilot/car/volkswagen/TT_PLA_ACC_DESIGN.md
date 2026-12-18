@@ -60,7 +60,7 @@ fields below. Panda config is invalid (no TX at all) when FULL_ACC without ECU_A
   2. Seed: the first CMD 6 frame after any non-6 frame, and every CMD 4 frame: |req - meas| <= 1.5 deg.
   3. Absolute rate: |req - req_last| <= 500 deg/s / 50 Hz (+1 unit).
   4. Absolute accel: |(req - req_last) - (req_last - req_last2)| <= 1000 deg/s^2 * (1/50 s)^2 (+1 unit).
-  5. Window: |req - meas| <= window(v), v = vehicle speed: bp [0, 5, 10, 20, 30] m/s -> [30, 20, 12, 8, 6] deg.
+  5. The tracking window at [0, 5, 10, 20, 30] m/s is [90, 60, 36, 24, 18] deg, interpolated between breakpoints.
   6. Driver torque: |torque_driver| > 300 (3.0 Nm) blocks CMD 6 (openpilot must have released with CMD 8 long before).
 - On any violation: block the frame and re-seed (`desired_angle_last` = measured) like the upstream angle checks.
 - Panda tests: `opendbc/safety/tests/test_volkswagen_pq_pla.py`.
@@ -75,10 +75,14 @@ fields below. Panda config is invalid (no TX at all) when FULL_ACC without ECU_A
     not steering) so the EPS never times out.
   - While not in 6 the request angle = measured LW_1 angle (exact). On entering 6 keep request = measured until the EPS
     reports 6, then slew toward the target.
-  - Target = LatControlAngle output, limited by (tighter than panda): VM jerk/accel limits (`apply_steer_angle_limits_vm`),
-    rate <= 400 deg/s, accel <= 600 deg/s^2, |target - meas| <= window(v) - 2 deg.
-  - Release: `steeringPressed` (driver torque above ~1.5 Nm, debounced) or !latActive -> CMD 8 immediately, request =
-    measured; re-arm 4 -> 6 only after hands-off (|Tdrv| < 0.8 Nm) for >= 0.5 s.
+  - Apply vehicle-model lateral jerk and acceleration limits and a steering rate ceiling of 400 deg/s.
+    Plan a stop within window(max(v, 1 m/s)) minus 2 deg using 5 CAN units/frame² (547 deg/s²).
+    Cap steering acceleration and braking at 1,000 deg/s² at all speeds, rounded down to 9 units/frame²
+    (984.375 deg/s²). The speed-dependent vehicle-model limits still apply. Release if no feasible rate exists.
+  - Driver torque above 1.5 Nm for three 100 Hz samples or above 2.5 Nm once triggers CMD 8 at measured angle.
+    Re-arming requires 0.5 s continuously below 0.8 Nm and wheel speed below 5 deg/s.
+    At up to 5 m/s, a rate from 5 to under 10 deg/s at the first CMD 6 check can extend CMD 4
+    by up to 100 ms at measured angle. All normal start checks must pass before CMD 6.
   - EPS 0xA / 3 / 2 while latActive -> `steerFaultTemporary` (alert, no lateral), recover via 8 / 9.
   - HCA_1: idle (status 3, torque 0) the whole time.
 - CarState: Lenkhilfe_2 PLA state/abort/err, LW_1 precise angle (`CS.pla_meas_deg`); `steeringAngleDeg` keeps LH3.

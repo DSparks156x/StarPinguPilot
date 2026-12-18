@@ -197,6 +197,72 @@ class Harness:
 
 
 class TestPqPla(unittest.TestCase):
+  def test_reversal_across_speed_bands(self):
+    self.assertEqual(pq_pla.MAX_ACCEL, 9)
+    self.assertLess(pq_pla.MAX_ACCEL, pq_pla.PANDA_MAX_DDELTA)
+    for sign in (-1, 1):
+      for speed in (0., 3., 4., 4.9, 5., 6.):
+        with self.subTest(sign=sign, speed=speed):
+          h = Harness(speed=speed)
+          h.run(1.)
+          h.target = sign * 150.
+          h.run(0.2)
+          req = [sign * x[1] for x in h.sent[-11:]]
+          self.assertEqual(req[-1] - req[-2], 10 * pq_pla.MAX_ACCEL)
+          h.target = -h.target
+          h.run(0.4)
+          reverse = [sign * x[1] for x in h.sent[-20:]]
+          self.assertEqual(reverse[0] - req[-1], 9 * pq_pla.MAX_ACCEL)
+          self.assertLess(reverse[-1], req[-1])
+          self.assertTrue(all(cmd == 6 for cmd, *_ in h.sent[-30:]))
+          self.assertEqual(h.blocked, [])
+
+  def test_at_speed_vehicle_model_limits(self):
+    for speed in (10., 15., 20., 25., 30., 35.):
+      with self.subTest(speed=speed):
+        h = Harness(speed=speed)
+        h.run(1.)
+        start = len(h.sent)
+        for target in (150., -150., 0.):
+          h.target = target
+          h.run(0.5)
+        active = h.sent[start:]
+        self.assertTrue(all(cmd == 6 for cmd, *_ in active))
+        self.assertEqual(h.blocked, [])
+        max_step = math.floor(pq_pla.get_max_angle_delta_vm(speed, h.ctrl.VM, pq_pla.PlaLimits) * DEG)
+        steps = np.diff([0] + [req for _, req, *_ in active])
+        self.assertEqual(steps[0], min(9, max_step))
+        self.assertLessEqual(max(abs(steps)), max_step)
+        self.assertLessEqual(max(abs(np.diff(steps))), 9)
+
+  def test_prearm_rate_settling(self):
+    for case in ('settle', 'persistent', 'torque', 'moving', 'disabled'):
+      with self.subTest(case=case):
+        h = Harness(speed=3.)
+        for _ in range(100):
+          h.tick()
+          if h.ctrl.cmd == 4 and h.ctrl.cmd_frames == pq_pla.HOLD_FRAMES:
+            break
+        self.assertEqual(h.ctrl.cmd, 4)
+        self.assertEqual(h.eps.reported, 4)
+        h.eps.driver_rate = 5.95
+        h.run(0.02)
+        self.assertEqual(h.sent[-1][0], 4)
+        self.assertEqual(h.sent[-1][1], h.sent[-1][-1])
+        if case == 'settle':
+          h.eps.driver_rate = 0.
+        elif case == 'persistent':
+          h.run((pq_pla.SETTLE_FRAMES - 1) * pq_pla.DT)
+        elif case == 'torque':
+          h.eps.driver_nm = 1.
+        elif case == 'moving':
+          h.eps.driver_rate = 30.
+        else:
+          h.lat_active = False
+        h.run(0.02)
+        self.assertEqual(h.sent[-1][0], 6 if case == 'settle' else 8)
+        self.assertEqual(h.blocked, [])
+
   def test_sustained_large_target_with_slow_rack(self):
     """A lagging rack must not repeatedly release at the tracking window."""
     for direction in (-1, 1):

@@ -36,7 +36,11 @@ WINDOW_DEG = (90., 60., 36., 24., 18.)  # max |request - measured|
 STEER_STEP = 2                                   # 50 Hz
 DT = STEER_STEP * DT_CTRL
 MAX_RATE = 400. * DT * UNITS_PER_DEG             # 400 deg/s -> 182.9 units/frame
-MAX_ACCEL = 600. * DT * DT * UNITS_PER_DEG       # 600 deg/s^2 -> 5.5 units/frame^2
+# Integer second differences at 50 Hz. Keep the original stopping envelope even when
+# more braking is available, so a faster response doesn't raise the planned cruise rate.
+PLAN_ACCEL = 5                                   # 547 deg/s^2
+PARKING_SPEED = 5.                               # m/s
+MAX_ACCEL = math.floor(1000. * DT**2 * UNITS_PER_DEG)  # 9 units/frame², 984.375 deg/s²
 WINDOW_MARGIN = 2. * UNITS_PER_DEG               # window(v) - 2 deg
 STEER_ANGLE_MAX = 590.                           # deg, panda 600
 SEED_REUSE_TOL = 1. * UNITS_PER_DEG              # first CMD 6 repeats the last request if it is this close to measured
@@ -54,6 +58,7 @@ OVERRIDE_TORQUE_HARD = 250                       # 2.5 Nm releases at once (pand
 HANDS_OFF_TORQUE = 80                            # 0.8 Nm
 HANDS_OFF_FRAMES = 50                            # 0.5 s before arming again
 STEADY_RATE = 5.                                 # deg/s, the wheel must be still to start a move
+SETTLE_FRAMES = 5                                # up to 100 ms extra in 4 for low-rate wheel motion
 
 
 class PlaLimits:
@@ -81,7 +86,7 @@ def stopping_step(distance: int) -> int:
     return 0
   # For n moving frames, braking from step v consumes n*v - a*n*(n-1)/2 units.
   # Use the actual whole CAN units available for braking, not the fractional acceleration.
-  a = math.floor(MAX_ACCEL)
+  a = PLAN_ACCEL
   n = math.ceil((math.sqrt(1 + 8 * distance / a) - 1) / 2)
   return (distance + a * n * (n - 1) // 2) // n
 
@@ -193,12 +198,12 @@ class PlaController:
     vm_angle = min(get_max_angle_vm(v_ego, self.VM, PlaLimits), STEER_ANGLE_MAX) * UNITS_PER_DEG
     window = window_units(v_ego) - WINDOW_MARGIN
 
-    # dynamically feasible next requests: rate, VM jerk and accel around the last change
-    step_max = min(MAX_RATE, vm_delta)
-    lo = max(self.req - step_max, self.req + self.req_v - MAX_ACCEL)
-    hi = min(self.req + step_max, self.req + self.req_v + MAX_ACCEL)
+    # The vehicle model can require a smaller step at speed, even from rest.
+    step_max = math.floor(min(MAX_RATE, vm_delta))
+    lo = max(-step_max, self.req_v - MAX_ACCEL)
+    hi = min(step_max, self.req_v + MAX_ACCEL)
     if lo > hi:
-      lo = hi = float(np.clip(self.req + self.req_v, self.req - step_max, self.req + step_max))
+      return None
 
     # Plan to stop at the nearest boundary even if the rack makes no further progress.
     # Clipping after planning for a distant joystick target leaves too little room to brake.
@@ -206,10 +211,7 @@ class PlaController:
     goal = int(np.clip(goal, -math.floor(vm_angle), math.floor(vm_angle)))
     err = goal - self.req
     step = stopping_step(abs(err))
-    new = self.req + (step if err > 0 else -step)
-    new = float(np.clip(new, lo, hi))
-
-    out = int(round(new))
+    out = self.req + int(np.clip(step if err > 0 else -step, lo, hi))
     if abs(out - meas) > window + 0.5 * WINDOW_MARGIN or abs(out) > vm_angle:
       return None
     return out
@@ -222,8 +224,9 @@ class PlaController:
     want = lat and pla.meas_valid and not pla.override and self.release_frames == 0
     # start a move only hands-off, with a still wheel inside the lateral accel limit (the seed is the wheel angle)
     vm_angle = get_max_angle_vm(max(CS.out.vEgoRaw, 1.), self.VM, PlaLimits) * UNITS_PER_DEG
-    can_start = (pla.arm_ok and abs(CS.out.steeringRateDeg) < STEADY_RATE and
-                 abs(meas) < min(0.9 * vm_angle, STEER_ANGLE_MAX * UNITS_PER_DEG))
+    rate = abs(CS.out.steeringRateDeg)
+    seed_ok = pla.arm_ok and abs(meas) < min(0.9 * vm_angle, STEER_ANGLE_MAX * UNITS_PER_DEG)
+    can_start = seed_ok and rate < STEADY_RATE
 
     cmd = self._command(eps, want, can_start)
 
@@ -243,7 +246,11 @@ class PlaController:
         # seed: the EPS snapshots the measured angle on 4 -> 6; repeating the last (measured) request keeps it still
         req = self.req if abs(self.req - meas) <= SEED_REUSE_TOL else meas
         if not can_start:
-          cmd, req = CMD_ARM, meas  # the wheel moved or the car sped up since CMD 4: back to 8, retry later
+          # Keep sending measured angle in 4 through a brief rate fluctuation. Never
+          # enter 6 until the original still-wheel, hands-off and angle checks pass.
+          settling = (seed_ok and eps == EPS_PREACTIVE and CS.out.vEgoRaw <= PARKING_SPEED and rate < 2 * STEADY_RATE and
+                      self.cmd_frames < HOLD_FRAMES + SETTLE_FRAMES)
+          cmd, req = (CMD_PREACTIVE if settling else CMD_ARM), meas
       else:
         # until the EPS reports 6, keep following the wheel; then slew toward openpilot's target
         target = float(meas)
