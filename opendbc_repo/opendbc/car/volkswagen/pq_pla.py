@@ -57,6 +57,9 @@ OVERRIDE_FRAMES = 3
 OVERRIDE_TORQUE_HARD = 250                       # 2.5 Nm releases at once (panda blocks CMD 6 above 3.0 Nm)
 HANDS_OFF_TORQUE = 80                            # 0.8 Nm
 HANDS_OFF_FRAMES = 50                            # 0.5 s before arming again
+NUDGE_START = 80                                 # cNm, independent of override and rearm
+NUDGE_FULL = 120
+NUDGE_MAX_DEG = 1.5
 STEADY_RATE = 5.                                 # deg/s, the wheel must be still to start a move
 SETTLE_FRAMES = 5                                # up to 100 ms extra in 4 for low-rate wheel motion
 
@@ -80,15 +83,29 @@ def window_units(v_ego: float) -> float:
   return float(np.interp(v_ego, WINDOW_BP, WINDOW_DEG)) * UNITS_PER_DEG
 
 
-def stopping_step(distance: int) -> int:
+def stopping_step(distance: int, a: int = PLAN_ACCEL) -> int:
   """Largest integer step that can brake to rest within distance, including this frame."""
   if distance <= 0:
     return 0
   # For n moving frames, braking from step v consumes n*v - a*n*(n-1)/2 units.
   # Use the actual whole CAN units available for braking, not the fractional acceleration.
-  a = PLAN_ACCEL
   n = math.ceil((math.sqrt(1 + 8 * distance / a) - 1) / 2)
   return (distance + a * n * (n - 1) // 2) // n
+
+
+def yield_to_nudge(target: float, CC, CS) -> float:
+  """Ease opposing angle error during a signaled lane change. Angles are in degrees."""
+  direction = int(CC.leftBlinker) - int(CC.rightBlinker)
+  if not direction or direction != int(CS.leftBlinker) - int(CS.rightBlinker):
+    return target
+  blindspot = CS.leftBlindspot if direction > 0 else CS.rightBlindspot
+  torque = CS.steeringTorque * direction
+  opposing = (CS.steeringAngleDeg - target) * direction
+  if blindspot or not (NUDGE_START < torque < math.inf and opposing > 0 and math.isfinite(opposing)):
+    return target
+  # Reduce resistance only. Never lead the driver's wheel or confirm a lane change here.
+  weight = min(1., (torque - NUDGE_START) / (NUDGE_FULL - NUDGE_START))
+  return target + direction * min(opposing, NUDGE_MAX_DEG) * weight
 
 
 def create_pla_1(packer, bus: int, cmd: int, units: int):
@@ -164,6 +181,7 @@ class PlaController:
     self.release_frames = 0
     self.req = 0                    # last sent request (units)
     self.req_v = 0.                 # its last per-frame change (units/frame)
+    self.last_target: float | None = None
 
   def _command(self, eps: int, want: bool, can_start: bool) -> int:
     if eps in (EPS_FAULT, EPS_REJECTED):
@@ -211,6 +229,14 @@ class PlaController:
     goal = int(np.clip(goal, -math.floor(vm_angle), math.floor(vm_angle)))
     err = goal - self.req
     step = stopping_step(abs(err))
+    # Coast toward an interior target when braking early would add tracking lag.
+    # Never accelerate here or consume the stopping margin at either boundary.
+    moving_away = self.last_target is not None and (target - self.last_target) * err > 0
+    self.last_target = target
+    if v_ego >= 1.5 and moving_away and abs(err) > 3 * UNITS_PER_DEG and self.req_v * err > 0 and abs(self.req_v) > step:
+      direction = 1 if err > 0 else -1
+      room = min(math.floor(vm_angle) - direction * self.req, math.floor(window) + direction * (meas - self.req))
+      step = min(int(abs(self.req_v)), stopping_step(abs(err), MAX_ACCEL), stopping_step(room))
     out = self.req + int(np.clip(step if err > 0 else -step, lo, hi))
     if abs(out - meas) > window + 0.5 * WINDOW_MARGIN or abs(out) > vm_angle:
       return None
@@ -255,7 +281,9 @@ class PlaController:
         # until the EPS reports 6, keep following the wheel; then slew toward openpilot's target
         target = float(meas)
         if eps == EPS_ACTIVE and math.isfinite(CC.actuators.steeringAngleDeg):
-          target = CC.actuators.steeringAngleDeg * UNITS_PER_DEG
+          target = yield_to_nudge(CC.actuators.steeringAngleDeg, CC, CS.out) * UNITS_PER_DEG
+        if CS.out.steeringPressed or abs(CS.out.steeringTorque) >= HANDS_OFF_TORQUE:
+          self.last_target = None
         limited = self._limit(target, meas, CS.out.vEgoRaw)
         if limited is None:
           cmd = CMD_ARM
@@ -263,6 +291,8 @@ class PlaController:
         else:
           req, req_v = limited, float(limited - self.req)
 
+    if cmd != CMD_ACTIVE or eps != EPS_ACTIVE:
+      self.last_target = None
     if self.release_frames > 0:
       self.release_frames -= 1
 

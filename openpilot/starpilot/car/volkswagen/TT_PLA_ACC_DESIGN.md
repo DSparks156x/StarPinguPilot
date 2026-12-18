@@ -79,6 +79,12 @@ fields below. Panda config is invalid (no TX at all) when FULL_ACC without ECU_A
     Plan a stop within window(max(v, 1 m/s)) minus 2 deg using 5 CAN units/frame² (547 deg/s²).
     Cap steering acceleration and braking at 1,000 deg/s² at all speeds, rounded down to 9 units/frame²
     (984.375 deg/s²). The speed-dependent vehicle-model limits still apply. Release if no feasible rate exists.
+  - Above or at 1.5 m/s, a target moving away with more than 3° remaining can keep the current request
+    rate longer. The conservative stopping distance still applies at both the tracking and VM boundaries.
+    Driver input disables this extra tracking behavior.
+  - When the lane-change direction and physical signal agree and the corresponding blind spot is clear,
+    ease an opposing target toward the wheel by up to 1.5° as matching driver torque rises from 0.8 to
+    1.2 Nm. The lane-change confirmation logic still requires its own steering press.
   - Driver torque above 1.5 Nm for three 100 Hz samples or above 2.5 Nm once triggers CMD 8 at measured angle.
     Re-arming requires 0.5 s continuously below 0.8 Nm and wheel speed below 5 deg/s.
     At up to 5 m/s, a rate from 5 to under 10 deg/s at the first CMD 6 check can extend CMD 4

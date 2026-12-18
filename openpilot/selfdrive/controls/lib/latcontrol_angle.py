@@ -2,8 +2,10 @@ import math
 
 from openpilot.cereal import log
 from opendbc.car.honda.values import CAR as HONDA_CAR, HondaFlags, accord_angle_at_own_ratio
+from opendbc.car.volkswagen.values import CAR as VW_CAR, VolkswagenFlags
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.starpilot.car.subaru.angle_tune import _ascent_angle_tracking_target, _ascent_low_speed_angle_target
+from openpilot.starpilot.car.volkswagen.tt_angle import damp_stop_target
 
 # TODO This is speed dependent
 STEER_ANGLE_SATURATION_THRESHOLD = 2.5  # Degrees
@@ -14,12 +16,18 @@ class LatControlAngle(LatControl):
     super().__init__(CP, CI, dt)
     self.is_ascent = CP.brand == 'subaru' and CP.carFingerprint == 'SUBARU_ASCENT_2023'
     self.ascent_angle_target = None
+    self.is_tt_pla = CP.carFingerprint == VW_CAR.AUDI_TT_MK2 and bool(CP.flags & VolkswagenFlags.PQ_PLA)
+    self.tt_angle_target = None
     self.sat_check_min_speed = 5.
     # Accord on the angle-loop EPS: the EPS angle loop lags 0.3-0.6 s, so a raw angle-error rule flags ordinary turn
     # entries; its carcontroller limits the setpoint itself (lateral accel/jerk, error clip), so use carOutput instead
     self.is_accord_angle_loop = CP.brand == "honda" and bool(CP.flags & HondaFlags.EPS_ANGLE_LOOP_FW)
     self.use_steer_limited_by_safety = CP.brand in ("tesla", "hyundai") or self.is_accord_angle_loop
     self.is_accord = CP.carFingerprint == HONDA_CAR.HONDA_ACCORD
+
+  def reset(self):
+    super().reset()
+    self.tt_angle_target = None
 
   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, curvature_limited, lat_delay):
     angle_log = log.ControlsState.LateralAngleState.new_message()
@@ -28,6 +36,7 @@ class LatControlAngle(LatControl):
       angle_log.active = False
       angle_steers_des = float(CS.steeringAngleDeg)
       self.ascent_angle_target = angle_steers_des
+      self.tt_angle_target = None
     else:
       angle_log.active = True
       angle_steers_des = math.degrees(VM.get_steer_from_curvature(-desired_curvature, CS.vEgo, params.roll))
@@ -35,6 +44,9 @@ class LatControlAngle(LatControl):
         # controlsd took sR from the rack map at the MEASURED angle; re-evaluate it at the desired angle
         angle_steers_des = accord_angle_at_own_ratio(angle_steers_des, VM.sR)
       angle_steers_des += params.angleOffsetDeg
+      if self.is_tt_pla:
+        angle_steers_des = damp_stop_target(angle_steers_des, self.tt_angle_target, CS)
+        self.tt_angle_target = angle_steers_des
       if self.is_ascent:
         if self.ascent_angle_target is None:
           self.ascent_angle_target = float(CS.steeringAngleDeg)

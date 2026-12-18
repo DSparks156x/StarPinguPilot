@@ -166,10 +166,12 @@ class Harness:
     self.out.vEgoRaw = self.speed
     self.out.steeringRateDeg = rate
     self.out.steeringTorque = torque
+    self.out.steeringAngleDeg = self.eps.angle
 
     if self.frame % pq_pla.STEER_STEP == 0:
       CC = structs.CarControl()
       CC.latActive = self.lat_active
+      CC.leftBlinker, CC.rightBlinker = self.out.leftBlinker, self.out.rightBlinker
       CC.actuators.steeringAngleDeg = self.target
       CS = types.SimpleNamespace(pq_pla=self.cs, out=self.out)
       sends, angle = self.ctrl.update(self.packer, BUS, CC, CS, self.frame)
@@ -197,6 +199,38 @@ class Harness:
 
 
 class TestPqPla(unittest.TestCase):
+  def test_nudge_only_relaxes_opposing_error(self):
+    for sign in (-1, 1):
+      cc = structs.CarControl(leftBlinker=sign > 0, rightBlinker=sign < 0)
+      cs = structs.CarState(leftBlinker=sign > 0, rightBlinker=sign < 0, steeringAngleDeg=sign * 2., steeringTorque=sign * 120.)
+      self.assertEqual(pq_pla.yield_to_nudge(0., cc, cs), sign * 1.5)
+      self.assertEqual(pq_pla.yield_to_nudge(sign * 1., cc, cs), sign * 2.)
+      self.assertEqual(pq_pla.yield_to_nudge(sign * 3., cc, cs), sign * 3.)
+      self.assertEqual(pq_pla.yield_to_nudge(0., structs.CarControl(), cs), 0.)
+      cs.steeringTorque = sign * 100.
+      self.assertEqual(pq_pla.yield_to_nudge(sign * 1., cc, cs), sign * 1.5)
+      cs.steeringTorque = -sign * 130.
+      self.assertEqual(pq_pla.yield_to_nudge(0., cc, cs), 0.)
+      cs.steeringTorque = sign * 130.
+      cs.leftBlindspot, cs.rightBlindspot = sign > 0, sign < 0
+      self.assertEqual(pq_pla.yield_to_nudge(0., cc, cs), 0.)
+      cs.leftBlindspot, cs.rightBlindspot = False, False
+      cs.leftBlinker, cs.rightBlinker = sign < 0, sign > 0
+      self.assertEqual(pq_pla.yield_to_nudge(0., cc, cs), 0.)
+
+  def test_coast_only_for_moving_target_with_room(self):
+    c = Harness().ctrl
+    for sign in (-1, 1):
+      c.req, c.req_v = 0, sign * 36
+      target = sign * 100
+      for previous, speed, expected in [(None, 3., 29), (target, 3., 29), (sign * 110, 3., 29),
+                                        (sign * 90, 1., 29), (sign * 90, 3., 36)]:
+        c.last_target = previous
+        self.assertEqual(c._limit(target, 0, speed), sign * expected)
+      c.last_target = sign * 90
+      room = math.floor(pq_pla.window_units(3.) - pq_pla.WINDOW_MARGIN)
+      self.assertEqual(c._limit(target, sign * (100 - room), 3.), sign * 29)
+
   def test_reversal_across_speed_bands(self):
     self.assertEqual(pq_pla.MAX_ACCEL, 9)
     self.assertLess(pq_pla.MAX_ACCEL, pq_pla.PANDA_MAX_DDELTA)
@@ -338,6 +372,21 @@ class TestPqPla(unittest.TestCase):
         self.assertEqual(bytes(dat[4:]), bytes(4))
         counters.append(dat[1] & 0xF)
     self.assertEqual(counters, [i % 16 for i in range(counters[0], counters[0] + len(counters))])
+
+  def test_signaled_nudge_preserves_override(self):
+    h = Harness()
+    h.run(1.)
+    h.out.leftBlinker = True
+    h.eps.driver_nm = 1.2
+    h.eps.driver_rate = 10.
+    h.run(.08)
+    self.assertEqual(h.sent[-1][0], 6)
+    self.assertGreater(h.sent[-1][1], 0)
+    h.eps.driver_nm = 1.7
+    h.run(.04)
+    self.assertEqual(h.sent[-1][0], 8)
+    self.assertIsNone(h.ctrl.last_target)
+    self.assertFalse(h.blocked)
 
   def test_release_on_driver_override(self):
     h = Harness()
