@@ -27,7 +27,7 @@ MAX_DELTA = 229
 MAX_DDELTA = 10
 MAX_ANGLE = 13714
 WINDOW_BP = [0., 5., 10., 20., 30.]
-WINDOW_DEG = [30., 20., 12., 8., 6.]
+WINDOW_DEG = [90., 60., 36., 24., 18.]
 FRAME_US = 20000  # PLA_1 at 50 Hz
 
 HEADER = Path(__file__).resolve().parents[1] / "modes" / "volkswagen_pq_pla.h"

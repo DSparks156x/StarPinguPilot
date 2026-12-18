@@ -30,7 +30,7 @@ PANDA_SEED_TOL = 34        # 1.5 deg
 PANDA_MAX_DELTA = 229      # 500 deg/s at 50 Hz
 PANDA_MAX_DDELTA = 10      # 1000 deg/s^2 at 50 Hz
 WINDOW_BP = (0., 5., 10., 20., 30.)    # m/s
-WINDOW_DEG = (30., 20., 12., 8., 6.)   # max |request - measured|
+WINDOW_DEG = (90., 60., 36., 24., 18.)  # max |request - measured|
 
 # openpilot limits, tighter than the panda's
 STEER_STEP = 2                                   # 50 Hz
@@ -73,6 +73,17 @@ def get_pla_safety_cp():
 
 def window_units(v_ego: float) -> float:
   return float(np.interp(v_ego, WINDOW_BP, WINDOW_DEG)) * UNITS_PER_DEG
+
+
+def stopping_step(distance: int) -> int:
+  """Largest integer step that can brake to rest within distance, including this frame."""
+  if distance <= 0:
+    return 0
+  # For n moving frames, braking from step v consumes n*v - a*n*(n-1)/2 units.
+  # Use the actual whole CAN units available for braking, not the fractional acceleration.
+  a = math.floor(MAX_ACCEL)
+  n = math.ceil((math.sqrt(1 + 8 * distance / a) - 1) / 2)
+  return (distance + a * n * (n - 1) // 2) // n
 
 
 def create_pla_1(packer, bus: int, cmd: int, units: int):
@@ -189,13 +200,13 @@ class PlaController:
     if lo > hi:
       lo = hi = float(np.clip(self.req + self.req_v, self.req - step_max, self.req + step_max))
 
-    # approach the target no faster than we can stop at it
-    err = target - self.req
-    v_stop = math.sqrt(2. * MAX_ACCEL * abs(err))
-    new = self.req + float(np.clip(err, -v_stop, v_stop))
-    # window around the wheel and VM lateral accel, then dynamics win
-    new = float(np.clip(new, meas - window, meas + window))
-    new = float(np.clip(new, -vm_angle, vm_angle))
+    # Plan to stop at the nearest boundary even if the rack makes no further progress.
+    # Clipping after planning for a distant joystick target leaves too little room to brake.
+    goal = int(np.clip(round(target), meas - math.floor(window), meas + math.floor(window)))
+    goal = int(np.clip(goal, -math.floor(vm_angle), math.floor(vm_angle)))
+    err = goal - self.req
+    step = stopping_step(abs(err))
+    new = self.req + (step if err > 0 else -step)
     new = float(np.clip(new, lo, hi))
 
     out = int(round(new))

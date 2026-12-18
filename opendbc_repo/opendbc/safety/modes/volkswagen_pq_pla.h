@@ -69,10 +69,10 @@ static bool vw_pq_pla_near_meas(int angle, int tolerance) {
   return (angle <= (angle_meas.max + tolerance)) && (angle >= (angle_meas.min - tolerance));
 }
 
-// Maximum |request - measured| by vehicle speed: [0, 5, 10, 20, 30] m/s -> [30, 20, 12, 8, 6] deg
+// Maximum |request - measured| by vehicle speed: [0, 5, 10, 20, 30] m/s -> [90, 60, 36, 24, 18] deg
 static int vw_pq_pla_window(void) {
   static const float bp[5] = {0.0f, 5.0f, 10.0f, 20.0f, 30.0f};
-  static const float deg[5] = {30.0f, 20.0f, 12.0f, 8.0f, 6.0f};
+  static const float deg[5] = {90.0f, 60.0f, 36.0f, 24.0f, 18.0f};
   // highest recent speed: the tightest window
   const float speed = (float)vehicle_speed.max / (float)VEHICLE_SPEED_FACTOR;
   float window = deg[4];

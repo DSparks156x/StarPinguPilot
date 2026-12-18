@@ -1,4 +1,5 @@
 """StarPinguPilot: Audi TT PLA controller (pq_pla.py) against a simulated EPS and the real panda safety (libsafety)."""
+import math
 import random
 import types
 import unittest
@@ -23,7 +24,8 @@ def lw1_crc(dat):
 
 class EpsSim:
   """TT 3305 PLA state machine (EPSRe/notes/PLA_tt3305.md), 10 ms task, Lenkhilfe_2 every 50 ms."""
-  def __init__(self, state=9, gate_ok=True):
+  def __init__(self, state=9, gate_ok=True, max_rate=2000.):
+    self.max_rate = max_rate
     self.state = state
     self.reported = state
     self.abort = 0
@@ -93,7 +95,7 @@ class EpsSim:
       if self.was_6:
         self.max_step_in_6 = max(self.max_step_in_6, abs(self.req - self.last_req_6))
       self.last_req_6 = self.req
-      rate_cmd = float(np.clip(35. * (self.req - self.angle), -2000., 2000.))
+      rate_cmd = float(np.clip(35. * (self.req - self.angle), -self.max_rate, self.max_rate))
       self.rate += float(np.clip(rate_cmd - self.rate, -120., 120.)) * 0.25
     else:
       self.rate = 0.
@@ -195,6 +197,40 @@ class Harness:
 
 
 class TestPqPla(unittest.TestCase):
+  def test_sustained_large_target_with_slow_rack(self):
+    """A lagging rack must not repeatedly release at the tracking window."""
+    for direction in (-1, 1):
+      for max_rate in (0., 12., 35.):
+        with self.subTest(direction=direction, max_rate=max_rate):
+          h = Harness(eps=EpsSim(max_rate=max_rate), speed=0.)
+          h.run(1.)
+          self.assertEqual(h.eps.state, 6)
+          h.target = direction * 1459.
+          active_start = len(h.sent)
+
+          h.run(4.)
+          active = h.sent[active_start:]
+          self.assertTrue(all(cmd == 6 for cmd, *_ in active), [cmd for cmd, *_ in active[-20:]])
+          self.assertEqual(h.blocked, [], h.blocked[:5])
+          self.assertEqual(h.eps.bad_aborts, [])
+          expected_window = math.floor(pq_pla.window_units(1.) - pq_pla.WINDOW_MARGIN)
+          self.assertTrue(all(abs(req - meas) <= expected_window for _, req, _, _, meas in active))
+          if max_rate:
+            self.assertGreater(direction * h.eps.angle, 10.)
+          else:
+            self.assertEqual(direction * active[-1][1], expected_window)
+
+  def test_release_when_wheel_moves_outside_window(self):
+    h = Harness(speed=0.)
+    h.run(1.)
+    self.assertEqual(h.eps.state, 6)
+    h.eps.angle = -((pq_pla.window_units(1.) - 0.5 * pq_pla.WINDOW_MARGIN) * pq_pla.DEG_PER_UNIT + 4.)
+    h.run(0.02)
+    cmd, req, allowed, _, meas = h.sent[-1]
+    self.assertEqual(cmd, pq_pla.CMD_ARM)
+    self.assertEqual(req, meas)
+    self.assertTrue(allowed)
+
   def test_ladder_seed_and_tracking(self):
     h = Harness(speed=10.)
     h.eps.angle = -12.3
