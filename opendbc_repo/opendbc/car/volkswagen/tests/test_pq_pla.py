@@ -218,21 +218,25 @@ class TestPqPla(unittest.TestCase):
       cs.leftBlinker, cs.rightBlinker = sign < 0, sign > 0
       self.assertEqual(pq_pla.yield_to_nudge(0., cc, cs), 0.)
 
-  def test_coast_only_for_moving_target_with_room(self):
+  def test_moving_target_tracking_and_boundary_braking(self):
     c = Harness().ctrl
     for sign in (-1, 1):
-      c.req, c.req_v = 0, sign * 36
+      c.req, c.req_v = 0, sign * 48
       target = sign * 100
-      for previous, speed, expected in [(None, 3., 29), (target, 3., 29), (sign * 110, 3., 29),
-                                        (sign * 90, 1., 29), (sign * 90, 3., 36)]:
-        c.last_target = previous
-        self.assertEqual(c._limit(target, 0, speed), sign * expected)
-      c.last_target = sign * 90
+      # Stationary target brakes to rest with MAX_ACCEL
+      c.last_target = None
+      self.assertEqual(c._limit(target, 0, 3.), sign * pq_pla.stopping_step(100, pq_pla.MAX_ACCEL))
+      # Moving target advancing in the same direction keeps rate instead of braking to 0
+      c.last_target = sign * 60
+      self.assertEqual(c._limit(target, 0, 3.),
+                       sign * pq_pla.stopping_step(100 + 40 * 40 // (2 * pq_pla.MAX_ACCEL), pq_pla.MAX_ACCEL))
+      # Near the tracking window boundary, boundary stopping still caps the step
+      c.last_target = sign * 60
       room = math.floor(pq_pla.window_units(3.) - pq_pla.WINDOW_MARGIN)
-      self.assertEqual(c._limit(target, sign * (100 - room), 3.), sign * 29)
+      self.assertEqual(c._limit(target, sign * (100 - room), 3.), sign * pq_pla.stopping_step(100, pq_pla.MAX_ACCEL))
 
   def test_reversal_across_speed_bands(self):
-    self.assertEqual(pq_pla.MAX_ACCEL, 9)
+    self.assertEqual(pq_pla.MAX_ACCEL, 22)
     self.assertLess(pq_pla.MAX_ACCEL, pq_pla.PANDA_MAX_DDELTA)
     for sign in (-1, 1):
       for speed in (0., 3., 4., 4.9, 5., 6.):
@@ -240,13 +244,13 @@ class TestPqPla(unittest.TestCase):
           h = Harness(speed=speed)
           h.run(1.)
           h.target = sign * 150.
-          h.run(0.2)
-          req = [sign * x[1] for x in h.sent[-11:]]
-          self.assertEqual(req[-1] - req[-2], 10 * pq_pla.MAX_ACCEL)
+          h.run(0.14)
+          req = [sign * x[1] for x in h.sent[-8:]]
+          self.assertEqual(req[-1] - req[-2], 7 * pq_pla.MAX_ACCEL)
           h.target = -h.target
           h.run(0.4)
           reverse = [sign * x[1] for x in h.sent[-20:]]
-          self.assertEqual(reverse[0] - req[-1], 9 * pq_pla.MAX_ACCEL)
+          self.assertEqual(reverse[0] - req[-1], 6 * pq_pla.MAX_ACCEL)
           self.assertLess(reverse[-1], req[-1])
           self.assertTrue(all(cmd == 6 for cmd, *_ in h.sent[-30:]))
           self.assertEqual(h.blocked, [])
@@ -265,9 +269,9 @@ class TestPqPla(unittest.TestCase):
         self.assertEqual(h.blocked, [])
         max_step = math.floor(pq_pla.get_max_angle_delta_vm(speed, h.ctrl.VM, pq_pla.PlaLimits) * DEG)
         steps = np.diff([0] + [req for _, req, *_ in active])
-        self.assertEqual(steps[0], min(9, max_step))
+        self.assertEqual(steps[0], min(pq_pla.MAX_ACCEL, max_step))
         self.assertLessEqual(max(abs(steps)), max_step)
-        self.assertLessEqual(max(abs(np.diff(steps))), 9)
+        self.assertLessEqual(max(abs(np.diff(steps))), pq_pla.MAX_ACCEL)
 
   def test_prearm_rate_settling(self):
     for case in ('settle', 'persistent', 'torque', 'moving', 'disabled'):

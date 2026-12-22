@@ -55,11 +55,12 @@ fields below. Panda config is invalid (no TX at all) when FULL_ACC without ECU_A
 - Command field must be one of {9, 8, 4, 6}, else block.
 - CMD 4 and CMD 6 need `lateral_controls_allowed()` (AOL aware).
 - steer_control_enabled = (CMD == 6). Angle checks (all in CAN units, 0.04375 deg):
-  1. `steer_angle_cmd_checks_vm` with TT params (`slip_factor`, SR, wheelbase **must match openpilot's PLA VehicleModel**,
-     see 2.3) and `max_angle` = 600 deg. This covers ISO lateral jerk/accel, RT rate, inactive frames = measured.
+  1. Vehicle-model lateral accel (`4.0 + road roll ~4.59 m/s^2`) and jerk (`5.0 + road roll ~5.59 m/s^3`, matching
+     `controlsd`) with TT params (`slip_factor`, SR, wheelbase **must match openpilot's PLA VehicleModel**, see 2.3),
+     `max_angle` = 600 deg, and RT rate check.
   2. Seed: the first CMD 6 frame after any non-6 frame, and every CMD 4 frame: |req - meas| <= 1.5 deg.
-  3. Absolute rate: |req - req_last| <= 500 deg/s / 50 Hz (+1 unit).
-  4. Absolute accel: |(req - req_last) - (req_last - req_last2)| <= 1000 deg/s^2 * (1/50 s)^2 (+1 unit).
+  3. Absolute rate: |req - req_last| <= 600 deg/s / 50 Hz (+1 unit).
+  4. Absolute accel: |(req - req_last) - (req_last - req_last2)| <= 3000 deg/s^2 * (1/50 s)^2 (+1 unit).
   5. The tracking window at [0, 5, 10, 20, 30] m/s is [90, 60, 36, 24, 18] deg, interpolated between breakpoints.
   6. Driver torque: |torque_driver| > 300 (3.0 Nm) blocks CMD 6 (openpilot must have released with CMD 8 long before).
 - On any violation: block the frame and re-seed (`desired_angle_last` = measured) like the upstream angle checks.
@@ -75,13 +76,12 @@ fields below. Panda config is invalid (no TX at all) when FULL_ACC without ECU_A
     not steering) so the EPS never times out.
   - While not in 6 the request angle = measured LW_1 angle (exact). On entering 6 keep request = measured until the EPS
     reports 6, then slew toward the target.
-  - Apply vehicle-model lateral jerk and acceleration limits and a steering rate ceiling of 400 deg/s.
-    Plan a stop within window(max(v, 1 m/s)) minus 2 deg using 5 CAN units/frame² (547 deg/s²).
-    Cap steering acceleration and braking at 1,000 deg/s² at all speeds, rounded down to 9 units/frame²
-    (984.375 deg/s²). The speed-dependent vehicle-model limits still apply. Release if no feasible rate exists.
-  - Above or at 1.5 m/s, a target moving away with more than 3° remaining can keep the current request
-    rate longer. The conservative stopping distance still applies at both the tracking and VM boundaries.
-    Driver input disables this extra tracking behavior.
+  - Apply vehicle-model lateral jerk (`5.0 m/s^3`, matching `controlsd`) and acceleration (`4.0 m/s^2`) limits
+    and a steering rate ceiling of 500 deg/s. Cap steering acceleration and braking at 22 CAN units/frame²
+    (2406.25 deg/s², panda 28). Plan a stop within window(max(v, 1 m/s)) minus 2 deg and the VM angle limit
+    using full braking (`22` units/frame²), while tracking moving interior targets by matching their estimated
+    60 ms target rate (spanning a 20 Hz `modelV2` tick) rather than braking to rest at `target`.
+    Driver input clears the target rate history. Release if no feasible rate exists.
   - When the lane-change direction and physical signal agree and the corresponding blind spot is clear,
     ease an opposing target toward the wheel by up to 1.5° as matching driver torque rises from 0.8 to
     1.2 Nm. The lane-change confirmation logic still requires its own steering press.

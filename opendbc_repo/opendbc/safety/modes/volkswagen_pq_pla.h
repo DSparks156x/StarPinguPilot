@@ -25,8 +25,10 @@
 #define VW_PQ_PLA_MAX_ANGLE     13714   // 600 deg
 #define VW_PQ_PLA_SEED_TOL      34      // 1.5 deg (1.4875): first CMD 6 after any other command, and every CMD 4
 #define VW_PQ_PLA_INACTIVE_TOL  34      // 1.5 deg around the last 6 LW_1 samples for CMD 9/8 (latency margin)
-#define VW_PQ_PLA_MAX_DELTA     229     // 500 deg/s at 50 Hz = 10 deg/frame (228.6) + 1
-#define VW_PQ_PLA_MAX_DDELTA    10      // 1000 deg/s^2 at 50 Hz = 0.4 deg/frame^2 (9.1) + 1
+#define VW_PQ_PLA_MAX_DELTA     275     // 600 deg/s at 50 Hz = 12 deg/frame (274.3) + 1
+#define VW_PQ_PLA_MAX_DDELTA    28      // 3000 deg/s^2 at 50 Hz = 1.2 deg/frame^2 (27.4) + 1
+#define VW_PQ_PLA_MAX_LATERAL_ACCEL (4.0f + (EARTH_G * AVERAGE_ROAD_ROLL))  // ~4.59 m/s^2
+#define VW_PQ_PLA_MAX_LATERAL_JERK  (5.0f + (EARTH_G * AVERAGE_ROAD_ROLL))  // ~5.59 m/s^3 (matches controlsd 5.0 + roll)
 #define VW_PQ_PLA_MAX_DRIVER_TORQUE 300 // 3.0 Nm, Lenkhilfe_3.LH3_LM units
 #define VW_PQ_PLA_LW1_MAX_AGE_US 50000U // Lenkwinkel_1 is 100 Hz; 5 missed frames = stale angle, no CMD 4/6
 
@@ -145,9 +147,25 @@ static bool vw_pq_pla_cmd_checks(const CANPacket_t *msg) {
     const int torque_driver_abs = SAFETY_MAX(SAFETY_ABS(torque_driver.max), SAFETY_ABS(torque_driver.min));
     violation |= torque_driver_abs > VW_PQ_PLA_MAX_DRIVER_TORQUE;
 
-    // ISO lateral accel/jerk with the TT vehicle model, real time rate. Its reference is the last allowed request.
+    // Lateral accel/jerk with the TT vehicle model, real time rate. Its reference is the last allowed request.
     desired_angle_last = vw_pq_pla_req_last;
-    violation |= steer_angle_cmd_checks_vm(req, true, VW_PQ_PLA_LIMITS, VW_PQ_PLA_PARAMS);
+    if (lateral_controls_allowed()) {
+      const float fudged_speed = SAFETY_MAX(((float)vehicle_speed.min / (float)VEHICLE_SPEED_FACTOR) - 1.0f, 1.0f);
+      const float curvature_factor = get_curvature_factor(fudged_speed, VW_PQ_PLA_PARAMS);
+
+      const float max_curvature_rate_sec = VW_PQ_PLA_MAX_LATERAL_JERK / (fudged_speed * fudged_speed);
+      const float max_angle_rate_sec = get_angle_from_curvature(max_curvature_rate_sec, curvature_factor, VW_PQ_PLA_PARAMS);
+      const float max_angle_delta = max_angle_rate_sec / (float)VW_PQ_PLA_LIMITS.frequency;
+      const int max_angle_delta_can = (int)((max_angle_delta * VW_PQ_PLA_LIMITS.angle_deg_to_can) + 1.0f);
+      violation |= safety_max_limit_check(req, desired_angle_last + max_angle_delta_can, desired_angle_last - max_angle_delta_can);
+
+      const float max_curvature = VW_PQ_PLA_MAX_LATERAL_ACCEL / (fudged_speed * fudged_speed);
+      const float max_angle = get_angle_from_curvature(max_curvature, curvature_factor, VW_PQ_PLA_PARAMS);
+      const int max_angle_can = (int)((max_angle * VW_PQ_PLA_LIMITS.angle_deg_to_can) + 1.0f);
+      violation |= safety_max_limit_check(req, max_angle_can, -max_angle_can);
+
+      violation |= rt_angle_rate_limit_check(VW_PQ_PLA_LIMITS);
+    }
   } else if (cmd == VW_PQ_PLA_CMD_PREACTIVE) {
     violation |= !lateral_controls_allowed() || !meas_ok;
     violation |= !vw_pq_pla_near_meas(req, VW_PQ_PLA_SEED_TOL);

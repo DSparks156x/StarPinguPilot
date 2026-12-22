@@ -7,6 +7,7 @@ frame does not stop the EPS (it holds the last frame it got); openpilot ends eve
 All angle arithmetic is in PLA_1 / Lenkwinkel_1 CAN units (0.04375 deg, + = left), so what is checked here is exactly
 what goes on the wire.
 """
+from collections import deque
 import math
 
 import numpy as np
@@ -27,20 +28,20 @@ EPS_UNAVAILABLE = (EPS_OFF, EPS_INIT, EPS_FAULT, EPS_REJECTED, EPS_ABORTED)
 
 # Panda limits (volkswagen_pq_pla.h), test_volkswagen_pq_pla.py keeps them in sync
 PANDA_SEED_TOL = 34        # 1.5 deg
-PANDA_MAX_DELTA = 229      # 500 deg/s at 50 Hz
-PANDA_MAX_DDELTA = 10      # 1000 deg/s^2 at 50 Hz
+PANDA_MAX_DELTA = 275      # 600 deg/s at 50 Hz
+PANDA_MAX_DDELTA = 28      # 3000 deg/s^2 at 50 Hz
 WINDOW_BP = (0., 5., 10., 20., 30.)    # m/s
 WINDOW_DEG = (90., 60., 36., 24., 18.)  # max |request - measured|
 
 # openpilot limits, tighter than the panda's
 STEER_STEP = 2                                   # 50 Hz
 DT = STEER_STEP * DT_CTRL
-MAX_RATE = 400. * DT * UNITS_PER_DEG             # 400 deg/s -> 182.9 units/frame
-# Integer second differences at 50 Hz. Keep the original stopping envelope even when
-# more braking is available, so a faster response doesn't raise the planned cruise rate.
-PLAN_ACCEL = 5                                   # 547 deg/s^2
+MAX_RATE = 500. * DT * UNITS_PER_DEG             # 500 deg/s -> 228.6 units/frame
 PARKING_SPEED = 5.                               # m/s
-MAX_ACCEL = math.floor(1000. * DT**2 * UNITS_PER_DEG)  # 9 units/frame², 984.375 deg/s²
+MAX_ACCEL = 22                                   # 22 units/frame^2, 2406.25 deg/s^2 (panda 28)
+MAX_LATERAL_ACCEL = 4.0                          # m/s^2 (panda 4.0 + road roll ~4.59)
+MAX_LATERAL_JERK = 5.0                           # m/s^3, matches controlsd (panda 5.0 + road roll ~5.59)
+TARGET_RATE_WINDOW = 3                           # 60 ms at 50 Hz, spans a 20 Hz modelV2 tick
 WINDOW_MARGIN = 2. * UNITS_PER_DEG               # window(v) - 2 deg
 STEER_ANGLE_MAX = 590.                           # deg, panda 600
 SEED_REUSE_TOL = 1. * UNITS_PER_DEG              # first CMD 6 repeats the last request if it is this close to measured
@@ -66,7 +67,12 @@ SETTLE_FRAMES = 5                                # up to 100 ms extra in 4 for l
 
 class PlaLimits:
   STEER_STEP = STEER_STEP
-  ANGLE_LIMITS = AngleSteeringLimitsVM(STEER_ANGLE_MAX=STEER_ANGLE_MAX, MAX_ANGLE_RATE=MAX_RATE * DEG_PER_UNIT)
+  ANGLE_LIMITS = AngleSteeringLimitsVM(
+    STEER_ANGLE_MAX=STEER_ANGLE_MAX,
+    MAX_LATERAL_ACCEL=MAX_LATERAL_ACCEL,
+    MAX_LATERAL_JERK=MAX_LATERAL_JERK,
+    MAX_ANGLE_RATE=MAX_RATE * DEG_PER_UNIT,
+  )
 
 
 def get_pla_safety_cp():
@@ -83,7 +89,7 @@ def window_units(v_ego: float) -> float:
   return float(np.interp(v_ego, WINDOW_BP, WINDOW_DEG)) * UNITS_PER_DEG
 
 
-def stopping_step(distance: int, a: int = PLAN_ACCEL) -> int:
+def stopping_step(distance: int, a: int = MAX_ACCEL) -> int:
   """Largest integer step that can brake to rest within distance, including this frame."""
   if distance <= 0:
     return 0
@@ -181,7 +187,17 @@ class PlaController:
     self.release_frames = 0
     self.req = 0                    # last sent request (units)
     self.req_v = 0.                 # its last per-frame change (units/frame)
-    self.last_target: float | None = None
+    self.target_hist: deque[float] = deque(maxlen=TARGET_RATE_WINDOW + 1)
+
+  @property
+  def last_target(self) -> float | None:
+    return self.target_hist[-1] if self.target_hist else None
+
+  @last_target.setter
+  def last_target(self, value: float | None) -> None:
+    self.target_hist.clear()
+    if value is not None:
+      self.target_hist.append(value)
 
   def _command(self, eps: int, want: bool, can_start: bool) -> int:
     if eps in (EPS_FAULT, EPS_REJECTED):
@@ -223,21 +239,31 @@ class PlaController:
     if lo > hi:
       return None
 
-    # Plan to stop at the nearest boundary even if the rack makes no further progress.
-    # Clipping after planning for a distant joystick target leaves too little room to brake.
-    goal = int(np.clip(round(target), meas - math.floor(window), meas + math.floor(window)))
-    goal = int(np.clip(goal, -math.floor(vm_angle), math.floor(vm_angle)))
+    # Plan to stop at the nearest safety boundary (window or VM angle) even if the rack stops moving,
+    # while tracking a moving interior target by matching its rate rather than braking to rest at it.
+    max_ang = math.floor(vm_angle)
+    max_win = math.floor(window)
+    goal = int(np.clip(round(target), meas - max_win, meas + max_win))
+    goal = int(np.clip(goal, -max_ang, max_ang))
     err = goal - self.req
-    step = stopping_step(abs(err))
-    # Coast toward an interior target when braking early would add tracking lag.
-    # Never accelerate here or consume the stopping margin at either boundary.
-    moving_away = self.last_target is not None and (target - self.last_target) * err > 0
-    self.last_target = target
-    if v_ego >= 1.5 and moving_away and abs(err) > 3 * UNITS_PER_DEG and self.req_v * err > 0 and abs(self.req_v) > step:
+
+    self.target_hist.append(target)
+    if len(self.target_hist) >= 2:
+      v_tgt = (self.target_hist[-1] - self.target_hist[0]) / (len(self.target_hist) - 1)
+    else:
+      v_tgt = 0.0
+
+    if err == 0:
+      step = 0
+    else:
       direction = 1 if err > 0 else -1
-      room = min(math.floor(vm_angle) - direction * self.req, math.floor(window) + direction * (meas - self.req))
-      step = min(int(abs(self.req_v)), stopping_step(abs(err), MAX_ACCEL), stopping_step(room))
-    out = self.req + int(np.clip(step if err > 0 else -step, lo, hi))
+      room = min(max_ang - direction * self.req, max_win + direction * (meas - self.req))
+      bound_step = stopping_step(room, MAX_ACCEL)
+      v_end = max(0.0, min(v_tgt * direction, float(step_max)))
+      eff_dist = abs(err) + int((v_end * v_end) / (2.0 * MAX_ACCEL))
+      step = min(stopping_step(eff_dist, MAX_ACCEL), bound_step) * direction
+
+    out = self.req + int(np.clip(step, lo, hi))
     if abs(out - meas) > window + 0.5 * WINDOW_MARGIN or abs(out) > vm_angle:
       return None
     return out

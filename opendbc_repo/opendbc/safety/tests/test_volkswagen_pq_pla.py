@@ -8,7 +8,6 @@ from pathlib import Path
 
 import numpy as np
 
-from opendbc.car.lateral import MAX_LATERAL_JERK
 from opendbc.car.structs import CarParams
 from opendbc.car.vehicle_model import VehicleModel, calc_slip_factor
 from opendbc.car.volkswagen import pq_pla
@@ -23,8 +22,8 @@ MSG_LW_1 = 0x0C2
 DEG_TO_CAN = 1 / 0.04375
 SEED_TOL = 34
 INACTIVE_TOL = 34
-MAX_DELTA = 229
-MAX_DDELTA = 10
+MAX_DELTA = 275
+MAX_DDELTA = 28
 MAX_ANGLE = 13714
 WINDOW_BP = [0., 5., 10., 20., 30.]
 WINDOW_DEG = [90., 60., 36., 24., 18.]
@@ -299,8 +298,8 @@ class TestVolkswagenPqPlaSafety(common.CarSafetyTest, common.VehicleSpeedSafetyT
   def test_rate_limit(self):
     for sign in (1, -1):
       self._reset_safety_hooks()
-      deltas = [sign * min(MAX_DDELTA * i, MAX_DELTA) for i in range(1, 23)]
-      self.assertEqual(abs(deltas[-1]), 220)
+      deltas = [sign * min(MAX_DDELTA * i, MAX_DELTA) for i in range(1, 10)]
+      self.assertEqual(abs(deltas[-1]), 252)
       req = self._ramp(0, deltas)
       self.assertTrue(self._frame(6, req + sign * MAX_DELTA))
       req += sign * MAX_DELTA
@@ -309,11 +308,12 @@ class TestVolkswagenPqPlaSafety(common.CarSafetyTest, common.VehicleSpeedSafetyT
 
   def test_sign_flip_across_zero(self):
     # a continuous request through zero is not a discontinuity
-    req = self._ramp(-30, [MAX_DDELTA] * 6)
-    self.assertEqual(req, 30)
+    req = self._ramp(-3 * MAX_DDELTA, [MAX_DDELTA] * 6)
+    self.assertEqual(req, 3 * MAX_DDELTA)
     self._reset_safety_hooks()
-    req = self._ramp(25, [-MAX_DDELTA, -2 * MAX_DDELTA, -2 * MAX_DDELTA])
-    self.assertEqual(req, -25)
+    half = 5 * MAX_DDELTA // 2
+    req = self._ramp(half, [-MAX_DDELTA, -2 * MAX_DDELTA, -2 * MAX_DDELTA])
+    self.assertEqual(req, half - 5 * MAX_DDELTA)
 
   def test_window(self):
     for speed in (0., 2.5, 5., 7.5, 10., 15., 20., 25., 30., 40.):
@@ -349,12 +349,12 @@ class TestVolkswagenPqPlaSafety(common.CarSafetyTest, common.VehicleSpeedSafetyT
       self.assertEqual(abs(meas) <= MAX_ANGLE, self._frame(6, meas), meas)
 
   def test_vm_jerk_limit_at_speed(self):
-    # at 30 m/s the ISO jerk limit with the TT vehicle model is tighter than the absolute accel limit
-    speed = 30.
+    # at 35 m/s the TT PLA lateral jerk limit (5.0 + road roll) is tighter than the absolute accel limit
+    speed = 35.
     fudged = speed - 1.
     params = {"slip_factor": -0.0009309753713770485, "steer_ratio": 17.2, "wheelbase": 2.468}
     cf = 1. / (1. - params["slip_factor"] * fudged ** 2) / params["wheelbase"]
-    rate = MAX_LATERAL_JERK / fudged ** 2 * params["steer_ratio"] / cf * 180 / math.pi
+    rate = (5.0 + 9.81 * 0.06) / fudged ** 2 * params["steer_ratio"] / cf * 180 / math.pi
     max_delta = int(rate / 50 * DEG_TO_CAN + 1)
     self.assertLess(max_delta, MAX_DDELTA)
     self._set_speed(speed)
@@ -366,7 +366,7 @@ class TestVolkswagenPqPlaSafety(common.CarSafetyTest, common.VehicleSpeedSafetyT
     speed = 30.
     fudged = speed - 1.
     cf = 1. / (1. + 0.0009309753713770485 * fudged ** 2) / 2.468
-    max_angle = int((3.0 + 9.81 * 0.06) / fudged ** 2 * 17.2 / cf * 180 / math.pi * DEG_TO_CAN + 1)
+    max_angle = int((4.0 + 9.81 * 0.06) / fudged ** 2 * 17.2 / cf * 180 / math.pi * DEG_TO_CAN + 1)
     for meas, ok in ((max_angle - 2, True), (max_angle + 3, False), (-max_angle + 2, True), (-max_angle - 3, False)):
       self._reset_safety_hooks()
       self._set_speed(speed)
